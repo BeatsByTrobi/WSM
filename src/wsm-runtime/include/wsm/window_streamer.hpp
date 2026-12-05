@@ -20,6 +20,7 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <set>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -85,6 +86,12 @@ public:
     bool vnc_live() const noexcept { return vnc_live_.load(); }
 
 private:
+    // Window levels below the Dock's (20) are app windows: normal (0), floating panels (3),
+    // modal panels (8, e.g. Xcode's component chooser, password sheets), utility (19). They get
+    // native Windows behaviour. Menus (101), the status bar (25) and other system layers are
+    // transient. Treating every non-zero level as a menu made panels undraggable on Windows
+    // (dragged inside macOS instead, with the windows behind them flickering).
+    static bool app_layer(int layer) { return layer >= 0 && layer < 20; }
     struct GuestWin {
         uint32_t wid = 0;
         uint32_t pid = 0;
@@ -98,12 +105,42 @@ private:
         int zoom_x = 72, zoom_y = 26; // zoom ("green") button centre
         bool created = false;
         int missing = 0;
+        bool menubar_child = false;   // a menu opened from WSM's menu bar: placed under it
         int covered_rects = -1;   // diagnostics: rects masked in its last rendered frame          // consecutive window lists without it (activation blips)
     };
 
     void watch_loop();
     void setup_assistant_loop();
     void capture_loop();
+    void menubar_loop();
+    // Screendumps on their own thread while the user interacts: the next frame is captured
+    // while the current one is cropped and presented (was strictly one after the other:
+    // ~36 ms a round, ~28 fps). The capture loop takes the newest finished frame.
+    void dump_loop();
+    std::mutex dump_mu_;
+    std::condition_variable dump_cv_;
+    std::vector<uint8_t> dump_px_;                 // RGB, newest finished screendump
+    int dump_w_ = 0, dump_h_ = 0;
+    uint64_t dump_seq_ = 0;
+    uint64_t dump_taken_ = 0;                      // last frame the capture loop took (one ahead at most)
+    std::atomic<int64_t> dump_wanted_ms_{0};       // capture loop wants screendumps (last asked)
+    // The app's menu bar (File, Edit, View ... without the Apple menu), shown above the focused
+    // app window while the pointer is over the strip just above it. It is a window like the
+    // others, cut from the runtime's own menu bar, so clicks open the real macOS menus.
+    static constexpr uint32_t kMenuBarWid = 0xFFFFFF01u;
+    std::atomic<uint64_t> focused_host_id_{0};   // the app window Windows has focused
+    int menubar_x0_ = 0, menubar_x1_ = 0, menubar_h_ = 0;   // app menus in the runtime, points (mu_)
+    std::pair<int, int> menubar_off_{0, 0};       // host = runtime + this, for the bar and its menus (mu_)
+    uint32_t menubar_pid_ = 0;                     // app whose bar is shown, 0 = hidden (mu_)
+    std::atomic<int64_t> menubar_click_ms_{0};
+    // Windows partly below the runtime's screen have no pixels there (Xcode came back at y 580,
+    // 900 tall, on a 984-point screen: cut off). Each is moved up inside the runtime once, by
+    // dragging its title bar there; its Windows window stays where it is.
+    std::set<uint32_t> fitted_;   // (mu_)
+    void fit_offscreen_windows();
+    // Setup Assistant (MiniBuddy after an update) showing a screen WSM doesn't click through by
+    // itself: its window and the app windows are shown instead of hidden, so the user can answer.
+    std::atomic<bool> setup_unhandled_{false};
     void vnc_loop();
     void input_loop();
     void apply_window_list(const std::string& line);
@@ -111,7 +148,21 @@ private:
     bool lookup(uint64_t host_id, GuestWin& out) const;
     bool focus_guest_window(const GuestWin& window, bool pointer_click = false, int x = 0, int y = 0);
     void queue_events(const std::string& events_json, bool urgent = true);
+public:
+    // Files dropped from File Explorer onto a Mac app's window open in that app. Files on a
+    // shared Windows drive are opened in place (~/Windows/C/...), so saving writes the Windows
+    // file; anything else (network shares, sharing off) is copied to ~/Downloads first.
+    void open_dropped_files(uint64_t host_window_id, const std::vector<std::wstring>& paths);
+    // Finder at the Windows drives (Settings > Files).
+    void reveal_windows_drives();
+private:
     void queue_abs(int gx, int gy, bool urgent = true);
+public:
+    // Windows edge drag -> the same edge dragged in the runtime (see InputCallbacks::on_resize).
+    void on_resize_drag(uint64_t window_id, int phase, int edge, int x, int y, int w, int h);
+    // Keyboard focus left WSM's windows: release everything still held in the runtime.
+    void on_focus_lost();
+private:
     std::string ssh_base() const;
     int scp(const std::string& from, const std::string& to, uint32_t timeout_ms) const;
 
@@ -126,6 +177,9 @@ private:
     std::atomic<bool> setup_needs_attention_{false};
     std::atomic<uint64_t> frames_{0};
     std::atomic<int64_t> last_input_ms_{0};
+    // Last click, key or scroll: pointer moves shortly after one (menus, popovers, hover
+    // highlights) get fast frames too, instead of QEMU's slowed-down idle VNC refresh.
+    std::atomic<int64_t> last_press_ms_{0};
     // Diagnostics (ms): last screendump's duration, and input -> first presented change.
     std::atomic<int64_t> diag_dump_ms_{0}, diag_lat_ms_{0}, diag_cycle_ms_{0};
     std::atomic<bool> diag_wait_{false};
@@ -140,7 +194,23 @@ private:
     std::map<uint32_t, GuestWin> wins_;
     std::map<std::string, int64_t> pending_launches_;
     std::map<uint32_t, std::pair<int, int>> pid_offset_;  // host = runtime + offset
+    uint64_t resize_window_ = 0;                          // edge drag in progress (mu_)
+    std::pair<int, int> resize_anchor_{0, 0};
     std::map<uint32_t, int64_t> pid_empty_since_;         // app lost its last window at
+    // When the user last asked an app to close a window (Windows close button, the red traffic
+    // light, Command+W/Q). Only then does losing its last window quit the app: apps such as
+    // Xcode close their welcome or progress window before the next one opens, and were killed
+    // in that gap.
+    std::map<uint32_t, int64_t> user_close_ms_;
+    std::atomic<bool> command_down_{false};
+    // Keys (qcode -> Windows VK) and mouse buttons (bit 0 left, 1 right, 2 middle) the runtime
+    // has seen pressed and not released. A release that never arrives (focus moved to the Start
+    // menu with the Windows key down) left Control held in macOS: left clicks became right
+    // clicks and typing turned into Control shortcuts.
+    std::mutex held_mu_;
+    std::map<std::string, uint32_t> held_keys_;
+    uint32_t held_buttons_ = 0;
+    void release_held_input(bool all, const std::string& except_key = {}, int except_button = -1);
     std::atomic<bool> kick_watch_{false};
     std::atomic<int64_t> stack_changed_ms_{0};   // last change of which windows are where in the stack
     std::string stack_sig_;                       // (guarded by mu_)
@@ -195,7 +265,7 @@ private:
     std::deque<std::string> in_q_;
 
     void* watch_proc_ = nullptr;  // HANDLE of the ssh process
-    std::thread watch_thread_, capture_thread_, input_thread_, setup_thread_;
+    std::thread watch_thread_, capture_thread_, input_thread_, setup_thread_, menubar_thread_, dump_thread_;
 };
 
 } // namespace wsm::runtime

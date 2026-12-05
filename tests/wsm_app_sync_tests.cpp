@@ -18,6 +18,8 @@
 #include "wsm/window_pixels.hpp"
 #include "wsm/input_batches.hpp"
 #include "wsm/window_focus.hpp"
+#include "wsm/updater.hpp"
+#include "wsm/ssh_port.hpp"
 #include <windows.h>
 #include <cstdlib>
 #include <filesystem>
@@ -28,6 +30,8 @@
 namespace wsm::runtime {
 bool change_runtime_password_with_runner(const std::string&, const std::string&, std::string&,
                                          int (*)(const std::string&, const std::string&));
+bool reconcile_runtime_password_with_runner(const std::string&, std::string&,
+                                            int (*)(const std::string&, const std::string&));
 bool create_app_shortcuts_in(const std::string&, const std::string&, const std::string&,
                              const std::filesystem::path&, const std::filesystem::path&, std::string&);
 }
@@ -58,6 +62,26 @@ int main() {
     CHECK(clicks.size() == 4 && clicks[0] == "click-position,left-down");
     CHECK(clicks[1] == "left-up" && clicks[2] == "right-down" && clicks[3] == "right-up");
     CHECK(synchronized_input_batches({"Mfirst", "Mlast"}) == std::vector<std::string>{"last"});
+    CHECK(compare_versions("0.2.5", "0.2.4") == 1 && compare_versions("v0.2.4", "0.2.4") == 0);
+    CHECK(compare_versions("0.10.0", "0.9.9") == 1 && compare_versions("0.2", "0.2.1") == -1);
+    CHECK(compare_versions("0.3.0-beta", "0.3.0") == 0);
+    CHECK(pick_free_ssh_port(0) > 0);
+    {
+        const std::string up = "{\"type\":\"btn\",\"data\":{\"down\":true,\"button\":\"wheel-up\"}},{\"type\":\"btn\",\"data\":{\"down\":false,\"button\":\"wheel-up\"}}";
+        const std::string down = "{\"type\":\"btn\",\"data\":{\"down\":true,\"button\":\"wheel-down\"}},{\"type\":\"btn\",\"data\":{\"down\":false,\"button\":\"wheel-down\"}}";
+        // Same-direction notches share one report; a direction change or a click starts a new one.
+        const auto wheel = synchronized_input_batches({"Mpos", "W" + up, "W" + up, "W" + up, "W" + down, "Eleft-down", "W" + up});
+        CHECK(wheel.size() == 4);
+        CHECK(wheel[0] == "pos," + up + "," + up + "," + up);
+        CHECK(wheel[1] == down && wheel[2] == "left-down" && wheel[3] == up);
+        std::deque<std::string> many;
+        for (int i = 0; i < 20; ++i) many.push_back("W" + up);
+        CHECK(synchronized_input_batches(many).size() == 2);   // at most 12 notches per report
+        InputCadence wc;
+        CHECK(InputCadence::interval(up) == 4);
+        wc.delivered(up, 1000);
+        CHECK(wc.wait_ms(up, 1001) == 3);
+    }
     CHECK(input_key_code("{\"key\":{\"type\":\"qcode\",\"data\":\"a\"}}") == "a");
     CHECK(input_key_code("{\"type\":\"btn\"}").empty());
     CHECK(is_guest_app_path("/System/Library/CoreServices/Finder.app"));
@@ -71,6 +95,7 @@ int main() {
     CHECK(cadence.wait_ms(key_a, 300) == 0); // normal typing never sleeps
     CHECK(cadence.wait_ms("{\"type\":\"abs\"}", 102) == 0);
     CHECK(cadence.wait_ms("{\"down\":true}", 102) == 0); // pointer independent of keyboard
+    CHECK(InputCadence::interval("{\"type\":\"btn\",\"data\":{\"down\":true,\"button\":\"left\"}}") == 3);
     CHECK(released_input_events({"a"}).find("\"down\":true") == std::string::npos);
     CHECK(released_input_events({"a"}).find("\"data\":\"a\"") != std::string::npos);
     std::vector<uint8_t> corner_pixels(80 * 60 * 4, 255);
@@ -442,20 +467,38 @@ int main() {
     CHECK(!change_runtime_password_with_runner(root.string(), "new password 123", error, fake_guest));
     CHECK(!fs::exists(pending_file));
     probe_result = 0;
-    guest_result = 11; error.clear();
+    guest_result = 12; error.clear();
     CHECK(!change_runtime_password_with_runner(root.string(), "new password 123", error, fake_guest));
     CHECK(!fs::exists(pending_file));
     CHECK(read_runtime_password(root.string(), value, error) && value == "original123");
+    // A saved password that macOS no longer accepts must not block a change (sudo resets it).
+    CHECK(captured_script.find("authonly wsm \"$old\" >/dev/null 2>&1 || exit") == std::string::npos);
     guest_result = 255; error.clear();
     CHECK(!change_runtime_password_with_runner(root.string(), "new password 123", error, fake_guest));
     CHECK(fs::exists(pending_file));
-    CHECK(!read_runtime_password(root.string(), value, error));
+    // The saved password stays readable while a change is unresolved.
+    CHECK(read_runtime_password(root.string(), value, error) && value == "original123");
     CHECK(captured_script.find("new password 123") == std::string::npos);
-    fs::remove(pending_file); // this isolated test simulates resolving an interrupted change
+    // Interrupted change that macOS did apply: reconcile adopts the pending password.
     guest_result = 0; error.clear();
-    CHECK(change_runtime_password_with_runner(root.string(), "new password 123", error, fake_guest));
+    CHECK(reconcile_runtime_password_with_runner(root.string(), error, fake_guest));
     CHECK(!fs::exists(pending_file));
     CHECK(read_runtime_password(root.string(), value, error) && value == "new password 123");
+    // Interrupted change that macOS did not apply: reconcile drops it, the next change proceeds.
+    guest_result = 255; error.clear();
+    CHECK(!change_runtime_password_with_runner(root.string(), "third password 789", error, fake_guest));
+    CHECK(fs::exists(pending_file));
+    guest_result = 1; error.clear();
+    CHECK(reconcile_runtime_password_with_runner(root.string(), error, fake_guest));
+    CHECK(!fs::exists(pending_file));
+    CHECK(read_runtime_password(root.string(), value, error) && value == "new password 123");
+    // A pending file left behind is resolved automatically by the next change.
+    guest_result = 255; error.clear();
+    CHECK(!change_runtime_password_with_runner(root.string(), "third password 789", error, fake_guest));
+    guest_result = 0; error.clear();
+    CHECK(change_runtime_password_with_runner(root.string(), "fourth password 000", error, fake_guest));
+    CHECK(!fs::exists(pending_file));
+    CHECK(read_runtime_password(root.string(), value, error) && value == "fourth password 000");
     fs::remove(programs / "Sketch.lnk"); fs::remove(programs / "Sketch (macOS).lnk");
     fs::remove(desktop / "Sketch.lnk"); fs::remove(desktop / "Sketch (macOS).lnk");
     fs::remove(programs / L"Čarobnjak.lnk"); fs::remove(desktop / L"Čarobnjak.lnk");

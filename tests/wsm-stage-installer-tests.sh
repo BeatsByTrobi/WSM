@@ -13,13 +13,32 @@ export PATH="$base/mock:$PATH"
 export TEST_ROOT="$base"
 cat > "$base/mock/stat" <<'MOCK'
 #!/bin/sh
-[ "$1" = -f ] && [ "$2" = %z ] || exit 90
-wc -c < "$3" | tr -d ' '
+[ "$1" = -f ] || exit 90
+case "$2" in
+    %z) wc -c < "$3" | tr -d ' ' ;;
+    %i) ls -i "$3" | cut -d' ' -f1 ;;
+    *) exit 90 ;;
+esac
+MOCK
+cat > "$base/mock/df" <<'MOCK'
+#!/bin/sh
+# FAST_FREE: free KB of the installer disk (unset: plenty, so the no-copy path is skipped).
+printf 'Filesystem 1024-blocks Used Available Capacity Mounted\n/dev/disk2s1 18255872 0 %s 99%% %s\n' "${FAST_FREE:-99999999}" "$2"
 MOCK
 cat > "$base/mock/installer" <<'MOCK'
 #!/bin/sh
 echo called >> "$TEST_ROOT/calls"
 target=$4
+if [ "$target" = "$TEST_ROOT" ]; then
+    # No-copy path: the package installs onto its own disk. Apple's postinstall copy fails.
+    [ "${FAST_NO_APP:-0}" = 1 ] && exit 1
+    app="$target/Applications/Install macOS Tahoe.app"
+    mkdir -p "$app/Contents/Resources" "$app/Contents/SharedSupport"
+    printf '#!/bin/sh\nexit 0\n' > "$app/Contents/Resources/startosinstall"
+    chmod +x "$app/Contents/Resources/startosinstall"
+    printf partial > "$app/Contents/SharedSupport/SharedSupport.dmg"
+    exit 1
+fi
 case "$2" in "$target/.wsm-InstallAssistant.pkg") ;; *) echo 'Package must be staged on target APFS first' >&2; exit 91;; esac
 cmp "$2" "$TEST_ROOT/Install Assistant.pkg" || exit 92
 app="$target/Applications/Install macOS Tahoe.app"
@@ -90,4 +109,22 @@ if FAIL_COPY=1 sh "$script" "$target" "$package"; then echo 'FAIL: copy error ig
 sh "$script" "$target" "$package"
 cmp "$package" "$support"
 [ ! -e "$marker" ]
-echo 'PASS: complete reuse, truncated repair, package failure, interrupted copy and retry'
+echo "$app" | cmp - /tmp/wsm-installer-app
+# No-copy staging on a nearly full installer disk: app beside the package, dmg a hard link.
+fast_target="$base/Fresh HD"
+mkdir -p "$fast_target"
+FAST_FREE=290000 sh "$script" "$fast_target" "$package"
+fast_app="$base/Applications/Install macOS Tahoe.app"
+[ "$(stat -f %i "$package")" = "$(stat -f %i "$fast_app/Contents/SharedSupport/SharedSupport.dmg")" ]
+echo "$fast_app" | cmp - /tmp/wsm-installer-app
+[ ! -e "$fast_target/Applications" ]
+[ ! -e "${base}Applications" ]
+cmp "$package" "$fast_app/Contents/SharedSupport/SharedSupport.dmg"
+# No app from the package: falls back to the normal copy onto the target.
+rm -rf "$base/Applications"
+FAST_FREE=290000 FAST_NO_APP=1 sh "$script" "$fast_target" "$package"
+[ ! -e "$base/Applications" ]
+cmp "$package" "$fast_target/Applications/Install macOS Tahoe.app/Contents/SharedSupport/SharedSupport.dmg"
+echo "$fast_target/Applications/Install macOS Tahoe.app" | cmp - /tmp/wsm-installer-app
+rm -f /tmp/wsm-installer-app
+echo 'PASS: complete reuse, truncated repair, package failure, interrupted copy, retry, no-copy staging and its fallback'

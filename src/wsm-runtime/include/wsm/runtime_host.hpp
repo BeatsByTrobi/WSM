@@ -47,11 +47,17 @@ public:
     void confirm_disk_profile(bool came_up);
     bool qmp(const std::string& json, std::string& resp, uint32_t timeout_ms = 3000) const;
     std::string vm_dir() const { return vm_dir_; }
+    // Settings > Resources: CPU cores and memory for the runtime, from vm.toml.
+    void resources(int& cpus, uint64_t& memory_mib) const;
+    // Saves new values; they apply at the runtime's next start.
+    bool set_resources(int cpus, uint64_t memory_mib, std::string& err);
     std::string qmp_socket() const { return vm_dir_ + "\\qmp.sock"; }
 
 private:
     int reims(const std::string& args, std::string* out = nullptr) const;
-    void apply_profile();   // once per runtime: WSM's QEMU options (VNC frames, zero detection)
+    void apply_profile();          // once per runtime: WSM's QEMU options (VNC frames, zero detection)
+    // Moves the SSH forward to a free port when another program holds the configured one.
+    void ensure_free_ssh_port();
     uint32_t pid() const;
 
     std::string root_, vm_, vm_dir_, reims_ctl_;

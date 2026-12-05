@@ -8,6 +8,40 @@ const SYSTEM_APPS = [
   { id: "com.apple.systempreferences", name: "System Settings", path: "/System/Applications/System Settings.app" },
   { id: "com.apple.Console", name: "Console", path: "/System/Applications/Utilities/Console.app" },
   { id: "com.apple.DiskUtility", name: "Disk Utility", path: "/System/Applications/Utilities/Disk Utility.app" },
+  { id: "com.apple.MobileSMS", name: "Messages", path: "/System/Applications/Messages.app" },
+  { id: "com.apple.FaceTime", name: "FaceTime", path: "/System/Applications/FaceTime.app" },
+  { id: "com.apple.Terminal", name: "Terminal", path: "/System/Applications/Utilities/Terminal.app" },
+  { id: "com.apple.ActivityMonitor", name: "Activity Monitor", path: "/System/Applications/Utilities/Activity Monitor.app" },
+  { id: "com.apple.calculator", name: "Calculator", path: "/System/Applications/Calculator.app" },
+  { id: "com.apple.iCal", name: "Calendar", path: "/System/Applications/Calendar.app" },
+  { id: "com.apple.Notes", name: "Notes", path: "/System/Applications/Notes.app" },
+  { id: "com.apple.reminders", name: "Reminders", path: "/System/Applications/Reminders.app" },
+  { id: "com.apple.Preview", name: "Preview", path: "/System/Applications/Preview.app" },
+  { id: "com.apple.Photos", name: "Photos", path: "/System/Applications/Photos.app" },
+  { id: "com.apple.Music", name: "Music", path: "/System/Applications/Music.app" },
+  { id: "com.apple.mail", name: "Mail", path: "/System/Applications/Mail.app" },
+  { id: "com.apple.Maps", name: "Maps", path: "/System/Applications/Maps.app" },
+  { id: "com.apple.weather", name: "Weather", path: "/System/Applications/Weather.app" },
+  { id: "com.apple.clock", name: "Clock", path: "/System/Applications/Clock.app" },
+  { id: "com.apple.AddressBook", name: "Contacts", path: "/System/Applications/Contacts.app" },
+  { id: "com.apple.QuickTimePlayerX", name: "QuickTime Player", path: "/System/Applications/QuickTime Player.app" },
+  { id: "com.apple.shortcuts", name: "Shortcuts", path: "/System/Applications/Shortcuts.app" },
+  { id: "com.apple.freeform", name: "Freeform", path: "/System/Applications/Freeform.app" },
+  { id: "com.apple.Stickies", name: "Stickies", path: "/System/Applications/Stickies.app" },
+  { id: "com.apple.FontBook", name: "Font Book", path: "/System/Applications/Font Book.app" },
+  { id: "com.apple.ScriptEditor2", name: "Script Editor", path: "/System/Applications/Utilities/Script Editor.app" },
+  { id: "com.apple.SystemProfiler", name: "System Information", path: "/System/Applications/Utilities/System Information.app" },
+  { id: "com.apple.screenshot.launcher", name: "Screenshot", path: "/System/Applications/Utilities/Screenshot.app" },
+  { id: "com.apple.Automator", name: "Automator", path: "/System/Applications/Automator.app" },
+  { id: "com.apple.podcasts", name: "Podcasts", path: "/System/Applications/Podcasts.app" },
+  { id: "com.apple.TV", name: "TV", path: "/System/Applications/TV.app" },
+  { id: "com.apple.iBooksX", name: "Books", path: "/System/Applications/Books.app" },
+  { id: "com.apple.Passwords", name: "Passwords", path: "/System/Applications/Passwords.app" },
+  { id: "com.apple.PhotoBooth", name: "Photo Booth", path: "/System/Applications/Photo Booth.app" },
+  { id: "com.apple.VoiceMemos", name: "Voice Memos", path: "/System/Applications/VoiceMemos.app" },
+  { id: "com.apple.stocks", name: "Stocks", path: "/System/Applications/Stocks.app" },
+  { id: "com.apple.Chess", name: "Chess", path: "/System/Applications/Chess.app" },
+  { id: "com.apple.Dictionary", name: "Dictionary", path: "/System/Applications/Dictionary.app" },
 ];
 const SYSTEM_APP_IDS = new Set(SYSTEM_APPS.map((app) => app.id));
 
@@ -210,8 +244,8 @@ function renderSystemApps(shelf) {
     folder = document.createElement("button");
     folder.className = "tile system-folder";
     folder.setAttribute("aria-haspopup", "dialog");
-    folder.innerHTML = '<span class="tile-icon"><span class="folder-preview"></span></span><span class="tile-name">System Apps</span><span class="tile-note">4 apps</span>';
-    for (const app of SYSTEM_APPS) {
+    folder.innerHTML = `<span class="tile-icon"><span class="folder-preview"></span></span><span class="tile-name">System Apps</span><span class="tile-note">${SYSTEM_APPS.length} apps</span>`;
+    for (const app of SYSTEM_APPS.slice(0, 4)) {
       const mini = document.createElement("span");
       mini.className = "folder-mini";
       const img = document.createElement("img"), fallback = document.createElement("span");
@@ -239,7 +273,7 @@ function renderSystemApps(shelf) {
     }
     syncTileState(tile, visible);
     const mini = folder.querySelector(`.folder-mini[data-id="${app.id}"]`);
-    if (registered && !mini.dataset.registered) {
+    if (registered && mini && !mini.dataset.registered) {   // only the first four have a preview
       mini.dataset.registered = "1";
       mini.querySelector("img").src = `${API}/api/apps/icon?id=${encodeURIComponent(app.id)}&ready=1`;
     }
@@ -252,6 +286,7 @@ async function openApp(app) {
   try {
     const r = await api("/api/apps/launch", { method: "POST", body: app.id });
     if (r.ok === false) toast(r.error || `${app.name} couldn't open.`, "bad");
+    else if (r.hint) toast(r.hint);
   } catch { toast("WSM's background service isn't responding. Close and reopen WSM.", "bad"); }
   // Keep bouncing until its window shows up (or give up after a while).
   const t0 = Date.now();
@@ -421,7 +456,7 @@ function setSettings(open) {
   $("settings").setAttribute("aria-hidden", String(!open));
   $("scrim").hidden = !open;
   requestAnimationFrame(() => $("scrim").classList.toggle("show", open));
-  if (open) { $("close-settings").focus(); refreshAutoStart(); refreshUsbDevices(); }
+  if (open) { $("close-settings").focus(); refreshAutoStart(); refreshUsbDevices(); refreshResources(); refreshUpdate(); refreshIdleShutdown(); refreshUiScale(); }
   else {
     $("runtime-password").value = ""; $("runtime-password").type = "password";
     $("show-runtime-password").textContent = "Show";
@@ -449,6 +484,131 @@ $("rt-stop").onclick = async () => {
   if (!r.ok) toast(r.error || "Couldn't shut down the runtime.", "bad");
   refreshRuntime();
 };
+// ---------- runtime resources (memory, CPU cores) ----------
+let resourcesLoaded = null;
+async function refreshResources() {
+  let r;
+  try { r = await api("/api/settings/resources"); } catch { return; }
+  if (!r || !r.cpus) { $("resources-row").hidden = true; return; }
+  resourcesLoaded = r;
+  const mem = $("res-memory"), cpu = $("res-cpus");
+  mem.replaceChildren(); cpu.replaceChildren();
+  const memChoices = new Set([4096, 5120, 6144, 8192, 10240, 12288, 16384, 20480, 24576, 32768, 49152, 65536, r.memory_mib]);
+  [...memChoices].filter((m) => m >= 4096 && (m <= r.max_mib || m === r.memory_mib)).sort((a, b) => a - b).forEach((m) => {
+    const o = document.createElement("option"); o.value = m;
+    o.textContent = `${(m / 1024).toFixed(m % 1024 ? 1 : 0)} GB` + (m === 5120 ? " (default)" : "");
+    mem.appendChild(o);
+  });
+  const cpuChoices = new Set([2, 4, 6, 8, 10, 12, 14, 16, r.cpus]);
+  [...cpuChoices].filter((c) => c >= 2 && (c <= r.max_cpus || c === r.cpus)).sort((a, b) => a - b).forEach((c) => {
+    const o = document.createElement("option"); o.value = c;
+    o.textContent = `${c}` + (c === 4 ? " (default)" : "");
+    cpu.appendChild(o);
+  });
+  mem.value = String(r.memory_mib); cpu.value = String(r.cpus);
+  $("res-apply").disabled = true;
+  $("resources-note").textContent = `This PC has ${(r.host_mib / 1024).toFixed(0)} GB of memory and ${r.host_cpus} logical cores. ` +
+    "More memory and cores help large apps such as Xcode; macOS uses them only while it runs.";
+  $("resources-row").hidden = false;
+}
+const resourcesChanged = () => {
+  if (!resourcesLoaded) return;
+  $("res-apply").disabled = Number($("res-memory").value) === resourcesLoaded.memory_mib && Number($("res-cpus").value) === resourcesLoaded.cpus;
+};
+$("res-memory").onchange = resourcesChanged;
+$("res-cpus").onchange = resourcesChanged;
+$("res-apply").onclick = async () => {
+  const b = $("res-apply"); b.disabled = true;
+  let r;
+  try { r = await api("/api/settings/resources", { method: "POST", body: `${$("res-cpus").value} ${$("res-memory").value}` }); }
+  catch { r = { ok: false }; }
+  if (!r.ok) { toast(r.error || "Couldn't change the runtime's resources.", "bad"); await refreshResources(); return; }
+  await refreshResources();
+  if (r.restart_needed && confirm("Restart macOS now to use the new resources? Open Mac apps will close.")) {
+    const s = await api("/api/vm/stop", { method: "POST" });
+    if (s.ok) await api("/api/vm/start", { method: "POST" });
+    refreshRuntime();
+    toast("macOS is restarting with the new resources.");
+  } else if (r.restart_needed) {
+    toast("Saved. The new resources apply the next time macOS starts.");
+  } else toast("Saved.");
+};
+
+// ---------- WSM updates ----------
+let updateState = null, updatePoll = null;
+async function refreshUpdate() {
+  let u;
+  try { u = await api("/api/update/status"); } catch { return; }
+  updateState = u;
+  $("update-current").textContent = u.current || "";
+  const b = $("update-action"), note = $("update-note");
+  const auto = $("update-auto"); auto.setAttribute("aria-pressed", String(!!u.automatic)); auto.textContent = u.automatic ? "On" : "Off";
+  b.disabled = !!(u.checking || u.installing);
+  if (u.installing) { note.textContent = `Installing WSM ${u.latest}… WSM closes and opens again.`; b.textContent = "Updating"; }
+  else if (u.checking) { note.textContent = "Checking for updates…"; b.textContent = "Checking"; }
+  else if (u.available) { note.textContent = `WSM ${u.latest} is available.` + (u.winget ? " It installs through winget." : ""); b.textContent = `Update to ${u.latest}`; }
+  else if (u.error) { note.textContent = u.error; b.textContent = "Check now"; }
+  else if (u.checked_at) { note.textContent = `Up to date. Last checked ${new Date(u.checked_at * 1000).toLocaleString()}.`; b.textContent = "Check now"; }
+  else { note.textContent = "Checks for updates once a day."; b.textContent = "Check now"; }
+  clearTimeout(updatePoll);
+  if (u.checking && $("settings").classList.contains("open")) updatePoll = setTimeout(refreshUpdate, 1500);
+}
+$("update-action").onclick = async () => {
+  if (updateState?.available) {
+    if (!confirm(`Install WSM ${updateState.latest} now? macOS shuts down and WSM closes during the update. Save your work in Mac apps first.`)) return;
+    $("update-action").disabled = true;
+    const r = await api("/api/update/install", { method: "POST" });
+    if (!r.ok) toast(r.error || "The update couldn't be started.", "bad");
+    else toast("Installing the update. WSM opens again when it's done.");
+  } else {
+    await api("/api/update/check", { method: "POST" });
+  }
+  refreshUpdate();
+};
+$("update-auto").onclick = async () => {
+  const on = $("update-auto").getAttribute("aria-pressed") !== "true";
+  const r = await api("/api/update/auto", { method: "POST", body: on ? "on" : "off" });
+  if (!r.ok) toast("Couldn't change the update setting.", "bad");
+  refreshUpdate();
+};
+
+async function refreshUiScale() {
+  let r;
+  try { r = await api("/api/settings/ui-scale"); } catch { return; }
+  $("ui-scale-select").value = r.setting;
+  $("ui-scale-note").textContent = "How big Mac apps and their text appear. Auto matches Windows' display scaling" +
+    (r.setting === "auto" ? ` (${r.scale}% on this PC).` : ".");
+}
+$("ui-scale-select").onchange = async () => {
+  const sel = $("ui-scale-select");
+  sel.disabled = true;
+  try {
+    const r = await api("/api/settings/ui-scale", { method: "POST", body: sel.value });
+    if (!r.ok) toast("Couldn't change the size.", "bad");
+  } catch { toast("Couldn't change the size.", "bad"); }
+  sel.disabled = false;
+  refreshUiScale();
+};
+
+async function refreshIdleShutdown() {
+  let r;
+  try { r = await api("/api/settings/idle-shutdown"); } catch { return; }
+  const b = $("idle-shutdown-toggle");
+  b.setAttribute("aria-pressed", String(!!r.enabled)); b.textContent = r.enabled ? "On" : "Off";
+  if (r.host_mib && r.host_mib <= 8 * 1024 && !r.enabled)
+    $("idle-shutdown-note").textContent = "Recommended on this PC: shut macOS down 10 minutes after the last Mac app closes, instead of pausing it. Gives its memory back to Windows; the next app takes longer to open.";
+}
+$("idle-shutdown-toggle").onclick = async () => {
+  const b = $("idle-shutdown-toggle"); const on = b.getAttribute("aria-pressed") !== "true";
+  b.disabled = true;
+  try {
+    const r = await api("/api/settings/idle-shutdown", { method: "POST", body: on ? "on" : "off" });
+    if (!r.ok) toast("Couldn't change the setting.", "bad");
+  } catch { toast("Couldn't change the setting.", "bad"); }
+  b.disabled = false;
+  refreshIdleShutdown();
+};
+
 async function refreshAutoStart() {
   try {
     const r = await api("/api/settings/auto-start");
@@ -472,18 +632,19 @@ async function refreshUsbDevices() {
     const r = await api("/api/usb/devices");
     if (!r.ok) { list.textContent = r.error || "USB support is unavailable."; return; }
     list.replaceChildren();
-    if (!r.devices.length) { list.textContent = "No Apple USB devices found."; return; }
+    if (!r.devices.length) { list.textContent = "No iPhone, iPad or USB Bluetooth adapter found."; return; }
     for (const d of r.devices) {
       const row = document.createElement("div"); row.className = "row";
       const name = document.createElement("span");
-      name.textContent = `Apple USB device · ${d.product.toString(16).padStart(4, "0")} · ${d.bus}:${d.address}`;
+      const hex = (n) => (n ?? 0x05ac).toString(16).padStart(4, "0");
+      name.textContent = `${d.kind === "bluetooth" ? "Bluetooth adapter" : "Apple device"} · ${hex(d.vendor)}:${hex(d.product)} · ${d.bus}:${d.address}`;
       const button = document.createElement("button"); button.className = "btn";
       button.textContent = d.attached ? "Disconnect" : "Connect";
       button.onclick = async () => {
         button.disabled = true;
         try {
           const result = await api(d.attached ? "/api/usb/detach" : "/api/usb/attach", {
-            method: "POST", body: `${d.bus} ${d.address} ${d.product}`
+            method: "POST", body: `${d.bus} ${d.address} ${d.product} ${d.vendor ?? 1452}`
           });
           if (!result.ok) toast(result.error || "Couldn't change USB connection.", "bad");
         } catch { toast("Couldn't change USB connection.", "bad"); }
@@ -494,7 +655,10 @@ async function refreshUsbDevices() {
   } catch { list.textContent = "Couldn't list USB devices."; }
 }
 $("usb-refresh").onclick = refreshUsbDevices;
-$("open-shared").onclick = () => api("/api/fs/open", { method: "POST" });
+$("open-shared").onclick = async () => {
+  const r = await api("/api/fs/open", { method: "POST" });
+  if (r.ok === false) toast(r.error || "Couldn't open Finder.", "bad");
+};
 $("export-report").onclick = async () => {
   const r = await api("/api/diagnostics/export", { method: "POST" });
   toast(r.ok ? `Report saved to ${r.path}` : "Couldn't save the report.", r.ok ? "ok" : "bad");

@@ -9,6 +9,7 @@ add_library(wsm-appman STATIC
     src/runtime_storage.cpp
     src/app_installer.cpp
     src/webdav_server.cpp
+    src/updater.cpp
 )
 target_include_directories(wsm-appman PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
@@ -22,6 +23,8 @@ target_link_libraries(wsm-appman PUBLIC
     shell32
     advapi32
     psapi
+    winhttp
+    bcrypt
 )
 
 add_executable(wsm src/wsm_cli.cpp)

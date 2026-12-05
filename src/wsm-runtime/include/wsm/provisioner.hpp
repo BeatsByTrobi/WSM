@@ -37,6 +37,9 @@ struct ProvPlan {
     std::string installer_path, macos_name = "macOS Tahoe";
     uint64_t download_bytes = 0, disk_needed_bytes = 0, free_bytes = 0;
     std::string drive;
+    std::string drive_kind;                  // "nvme", "ssd", "hdd", "usb" or "" (unknown)
+    std::string fast_drive, fast_drive_kind;  // a faster drive with room for setup, if the chosen one is slow
+    uint64_t fast_drive_free = 0;
     int minutes = 45;
 };
 
@@ -78,12 +81,16 @@ private:
     bool ssh_ok(uint32_t timeout_ms, bool require_desktop = true) const;
     bool ssh_signin_status(uint32_t timeout_ms, std::string& summary) const;
     bool request_guest_restart() const;
+    bool skip_setup_assistant_via_ssh() const;
+    void apply_install_io_profile();
     bool wait_for_first_sign_in();
     bool click_blue_button(int* clicked_step = nullptr); // Apple's first-run "Get Started"/"Continue", if on screen
 
     // helpers
     int reims(const std::string& args, std::string* out = nullptr) const;
     bool vm_running() const;
+    uint64_t runtime_free_bytes() const;
+    bool out_of_space(uint64_t reserve_bytes);
     bool recover_paused_setup_vm();
     bool screen_dump(std::vector<uint8_t>& rgb, int& w, int& h) const;
     double screen_fraction_nonblack() const;
@@ -92,7 +99,10 @@ private:
     bool guest_shell(const std::string& cmd, const std::string& failure_log = {}); // types into Recovery Terminal
     bool wait_for_marker(const std::string& marker_file, int timeout_s, const std::function<void(int)>& tick);
     uint64_t disk_bytes() const;
+public:
+    const std::string& vm_dir() const { return vm_dir_; }
     void log(const std::string& line) const;
+private:
 
     std::string root_, vm_dir_, reims_ctl_, qemu_img_, share_dir_;
     std::string vm_ = "wsm-default";

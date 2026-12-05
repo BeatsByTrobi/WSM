@@ -4,11 +4,13 @@
 #include "wsm/qemu_extra_args.hpp"
 #include "wsm/process_identity.hpp"
 #include "wsm/vm_health.hpp"
+#include "wsm/ssh_port.hpp"
 
 #include <windows.h>
 #include <psapi.h>
 
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -158,9 +160,47 @@ bool RuntimeHost::ensure_running(std::string& err, uint64_t* took_ms) {
         if (ec) { err = "WSM couldn't preserve the stale runtime process record."; return false; }
     }
     apply_profile();
+    ensure_free_ssh_port();
     std::string out;
     if (reims("start " + vm_, &out) != 0) { err = "The macOS runtime didn't start."; return false; }
     return done();
+}
+
+void RuntimeHost::resources(int& cpus, uint64_t& memory_mib) const {
+    cpus = 4; memory_mib = 5120;
+    std::ifstream toml(vm_dir_ + "\\vm.toml");
+    for (std::string line; std::getline(toml, line);) {
+        const auto eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        std::string key = line.substr(0, eq);
+        key.erase(0, key.find_first_not_of(" \t"));
+        key.erase(key.find_last_not_of(" \t") + 1);
+        const long long v = std::atoll(line.c_str() + eq + 1);
+        if (key == "cpus" && v > 0 && v <= 64) cpus = static_cast<int>(v);
+        if (key == "memory_mib" && v >= 1024) memory_mib = static_cast<uint64_t>(v);
+    }
+}
+
+bool RuntimeHost::set_resources(int cpus, uint64_t memory_mib, std::string& err) {
+    if (!fs::exists(vm_dir_ + "\\vm.toml")) { err = "The macOS runtime isn't installed."; return false; }
+    if (fs::exists(root_ + "\\runtime\\config\\setup-running")) { err = "macOS is still being set up."; return false; }
+    std::lock_guard<std::mutex> l(mu_);
+    if (reims("set " + vm_ + " --cpus " + std::to_string(cpus) + " --memory " + std::to_string(memory_mib) + "M") != 0) {
+        err = "WSM couldn't save the runtime's resources."; return false;
+    }
+    return true;
+}
+
+void RuntimeHost::ensure_free_ssh_port() {
+    // Only while the runtime is off: QEMU itself holds the port while it runs.
+    if (pid()) return;
+    const int current = runtime_ssh_port(root_, vm_);
+    if (tcp_port_free(current)) return;
+    const int next = pick_free_ssh_port(current);
+    if (next <= 0 || next == current) return;
+    if (reims("set " + vm_ + " --ssh-port " + std::to_string(next)) == 0)
+        std::ofstream(root_ + "\\logs\\runtime.log", std::ios::app)
+            << "SSH port " << current << " is used by another program; the runtime now uses " << next << "\n";
 }
 
 void RuntimeHost::apply_profile() {

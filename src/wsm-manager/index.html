@@ -84,6 +84,22 @@
             <button class="btn" id="auto-start-toggle" type="button" aria-pressed="false">Off</button>
           </div>
           <div class="row">
+            <div><div class="row-title">Mac app size</div><div class="row-sub" id="ui-scale-note">How big Mac apps and their text appear. Auto matches Windows' display scaling.</div></div>
+            <select id="ui-scale-select" aria-label="Mac app size">
+              <option value="auto">Auto</option>
+              <option value="100">100%</option>
+              <option value="125">125%</option>
+              <option value="150">150%</option>
+              <option value="175">175%</option>
+              <option value="200">200%</option>
+              <option value="250">250%</option>
+            </select>
+          </div>
+          <div class="row">
+            <div><div class="row-title">Free memory when idle</div><div class="row-sub" id="idle-shutdown-note">Shut macOS down 10 minutes after the last Mac app closes, instead of pausing it. Gives its memory back to Windows; the next app takes longer to open.</div></div>
+            <button class="btn" id="idle-shutdown-toggle" type="button" aria-pressed="false">Off</button>
+          </div>
+          <div class="row">
             <div>
               <div class="row-title">Mode</div>
               <div class="row-sub">Full compatibility runs every macOS framework. Lightweight is coming later.</div>
@@ -107,6 +123,17 @@
               <div class="meter" aria-hidden="true"><i id="rt-meter"></i></div>
             </div>
           </div>
+          <div class="row resources-row" id="resources-row" hidden>
+            <div>
+              <div class="row-title">Resources</div>
+              <div class="row-sub" id="resources-note">More memory and cores help large apps such as Xcode. macOS uses them only while it runs.</div>
+              <div class="resources-line">
+                <label>Memory <select id="res-memory" aria-label="Memory for macOS"></select></label>
+                <label>CPU cores <select id="res-cpus" aria-label="CPU cores for macOS"></select></label>
+              </div>
+            </div>
+            <button class="btn" id="res-apply" disabled>Apply</button>
+          </div>
         </div>
       </section>
 
@@ -115,7 +142,7 @@
         <div class="group-card">
           <div class="password-settings">
             <div class="row-title">Runtime password</div>
-            <div class="row-sub">Use this password when a Mac app asks for authorization. The runtime must be running to change it.</div>
+            <div class="row-sub">Use this password when a Mac app asks for authorization. WSM wakes the runtime when you change it.</div>
             <div class="password-line">
               <input id="runtime-password" type="password" readonly value="" placeholder="Hidden" autocomplete="off" aria-label="Current runtime password" />
               <button class="btn" id="show-runtime-password" type="button">Show</button>
@@ -133,10 +160,10 @@
       </section>
 
       <section class="group">
-        <h3>Apple USB devices</h3>
+        <h3>USB devices</h3>
         <div class="group-card">
-          <div class="row"><div><div class="row-title">iPhone and iPad (experimental)</div>
-            <div class="row-sub">A compatible WinUSB driver may be required. Connected devices may be unavailable to Windows.</div></div>
+          <div class="row"><div><div class="row-title">iPhone, iPad and Bluetooth (experimental)</div>
+            <div class="row-sub">Give an iPhone, iPad or a separate USB Bluetooth adapter to macOS. A WinUSB driver may be required, and Windows can't use the device while it's connected. macOS works with Apple-compatible (Broadcom) Bluetooth adapters. AirDrop and iPhone Mirroring aren't available.</div></div>
             <button class="btn" id="usb-refresh">Refresh</button></div>
           <div id="usb-devices" aria-live="polite" class="row-sub"></div>
         </div>
@@ -147,10 +174,30 @@
         <div class="group-card">
           <div class="row">
             <div>
-              <div class="row-title">Shared folder</div>
-              <div class="row-sub">Files here are available to your Mac apps.</div>
+              <div class="row-title">Windows drives in macOS</div>
+              <div class="row-sub">Your drives are in Finder under Windows, with your Desktop, Documents and Downloads in the sidebar. Drag files from File Explorer onto a Mac app to open them.</div>
             </div>
-            <button class="btn" id="open-shared">Open</button>
+            <button class="btn" id="open-shared">Show in Finder</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="group">
+        <h3>Updates</h3>
+        <div class="group-card">
+          <div class="row">
+            <div>
+              <div class="row-title">WSM <span id="update-current"></span></div>
+              <div class="row-sub" id="update-note" role="status" aria-live="polite">Checks for updates once a day.</div>
+            </div>
+            <button class="btn" id="update-action">Check now</button>
+          </div>
+          <div class="row">
+            <div>
+              <div class="row-title">Install updates automatically</div>
+              <div class="row-sub">Only while macOS is shut down. Your runtime, apps and settings are kept.</div>
+            </div>
+            <button class="btn" id="update-auto" type="button" aria-pressed="false">Off</button>
           </div>
         </div>
       </section>

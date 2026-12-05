@@ -268,6 +268,16 @@ bool QmpUnixClient::send_key_combo(const std::vector<std::string>& qcodes, uint3
 
 bool QmpUnixClient::type_ascii_text(const std::string& text, uint32_t hold_ms, uint32_t gap_ms) const {
     if (text.empty()) return true;
+    // Sleep() rounds up to the 15.6 ms system tick (a 20 ms hold took 31 ms, a 45 ms gap 47 ms:
+    // ~80 ms a character, minutes for a setup script). A high-resolution timer waits what was
+    // asked, so the pacing below can sit just above usb-kbd's 10 ms poll interval.
+    HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    struct TimerGuard { HANDLE h; ~TimerGuard() { if (h) CloseHandle(h); } } timer_guard{timer};
+    auto Sleep = [timer](DWORD ms) {
+        LARGE_INTEGER due{}; due.QuadPart = -static_cast<LONGLONG>(ms) * 10000;
+        if (timer && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(timer, ms + 50);
+        else ::Sleep(ms);
+    };
     QmpUnixConn conn;
     if (!conn.open(socket_path_, 2000)) return false;
 
