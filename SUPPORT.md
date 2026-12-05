@@ -5,7 +5,7 @@ to a matching report instead of opening duplicates. Use the setup, runtime/app
 or feature-request form that fits the problem.
 
 For informal questions, community help and testing feedback, join the
-[WSM Discord server](https://discord.gg/zNdGDS4hW). Use GitHub issue forms for
+[WSM Discord server](https://discord.gg/xYSAg4SfAJ). Use GitHub issue forms for
 reproducible bugs so diagnostics and investigation remain in one place. Report
 security vulnerabilities through the private channel in SECURITY.md.
 

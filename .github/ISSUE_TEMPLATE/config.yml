@@ -1,7 +1,7 @@
 blank_issues_enabled: false
 contact_links:
   - name: WSM Discord community
-    url: https://discord.gg/zNdGDS4hW
+    url: https://discord.gg/xYSAg4SfAJ
     about: Community help, discussion and testing feedback. Use issue forms for reproducible bugs.
   - name: Report a security vulnerability privately
     url: https://github.com/mxhm11cr/WSM/security/advisories/new
