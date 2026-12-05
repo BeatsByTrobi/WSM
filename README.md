@@ -17,15 +17,15 @@ Please search existing [issues](https://github.com/mxhm11cr/WSM/issues) before o
 
 ### Xcode on Windows
 
-[![Xcode on the Windows desktop — click to watch the video](docs/media/s4.png)](docs/media/xcode.mp4)
+https://github.com/user-attachments/assets/7b23a0ef-dd69-4a2f-863e-96a033fb521e
 
-[Watch the Xcode video](docs/media/xcode.mp4). Screenshots link to the original recordings; the Windows desktop remains visible.
+[Watch the full Xcode video](docs/media/xcode.mp4)
 
 ### GarageBand on Windows
 
-[![GarageBand on the Windows desktop — click to watch the video](docs/media/s3.png)](docs/media/garage.mp4)
+https://github.com/user-attachments/assets/bd40b507-60a3-48b9-a1b2-0593067ff6a4
 
-[Watch the GarageBand video](docs/media/garage.mp4).
+[Watch the full GarageBand video](docs/media/garage.mp4)
 
 ### Logic Pro — community screenshot
 
@@ -81,6 +81,14 @@ Allow approximately **40–60 minutes for the complete initial setup on an SSD**
 To update an existing installation, save your Mac documents, quit WSM from the system tray and run the new installer over the same WSM installation. Keep the existing runtime disk; an ordinary WSM update does not require downloading or installing macOS again.
 
 ## Screenshots
+
+**Xcode on the Windows desktop**
+
+![Xcode on the full Windows desktop](docs/media/s4.png)
+
+**GarageBand on the Windows desktop**
+
+![GarageBand on the full Windows desktop](docs/media/s3.png)
 
 **Mac App Store on the Windows desktop**
 
