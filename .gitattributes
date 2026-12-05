@@ -1,3 +1,6 @@
 *.sh text eol=lf
 *.plist text eol=lf
 *.ppm binary
+
+# Preserve upstream license text, including original whitespace.
+LICENSES/third-party/** -whitespace

@@ -169,7 +169,17 @@ The macOS runtime needs to start after a full shutdown. Opening an app while it 
 
 ## Building from source
 
-The native components use C++20, CMake, MSVC and WebView2. The current build configuration also references development-machine paths and separately acquired dependencies; it needs adjustment before it is portable. The release packaging script expects a prepared runtime and build outputs.
+The native components use C++20, CMake, MSVC and WebView2. Extract the Microsoft.Web.WebView2 SDK into `third_party/webview2`, or configure `-DWSM_WEBVIEW2_DIR=<SDK directory>`. The Windows CI workflow documents a pinned SDK version and builds the native targets with selected headless tests. Release packaging additionally needs the prepared runtime binaries and firmware; CI does not prove that real macOS installation or app/device workflows work.
+
+## Contributing, support and security
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a PR. Behavioral changes require real WSM testing before merging; untested work should remain a draft until a maintainer or trusted tester verifies it. Use the [issue forms](https://github.com/mxhm11cr/WSM/issues/new/choose) and [diagnostic instructions](SUPPORT.md) for setup and runtime problems. Please follow the [community conduct guidelines](CODE_OF_CONDUCT.md).
+
+Report vulnerabilities privately following [SECURITY.md](SECURITY.md), rather than posting exploit details in public issues.
+
+## License and attribution
+
+Original WSM code and documentation are licensed under [Apache-2.0](LICENSE), unless otherwise stated. Preserve applicable copyright, license and attribution notices, including [NOTICE](NOTICE), and identify modifications as required by the license. Third-party components retain their own licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Media, third-party application interfaces and trademarks are not relicensed as WSM source code.
 
 ## Acknowledgments
 

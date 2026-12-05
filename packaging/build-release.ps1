@@ -77,6 +77,7 @@ if (Test-Path $strip) {
 } else { Write-Warning "llvm-strip not found: QEMU ships with debug info (~170 MB more)" }
 
 # 4. Licences (QEMU is GPL-2.0: its source is the reims-vgpu checkout's QEMU tree).
+& (Join-Path $PSScriptRoot 'copy-licenses.ps1') -Root $root -Stage $stage -QemuDir $qemu
 foreach ($l in @(@('upstream\reims-vgpu\LICENSE', 'LICENSE-reims-vgpu.txt'), @('upstream\metal2vulkan\LICENSE', 'LICENSE-metal2vulkan.txt'),
                  @('upstream\maclator\LICENSE', 'LICENSE-maclator.txt'), @('upstream\rebar\LICENSE', 'LICENSE-rebar.txt'))) {
     $p = Join-Path $root $l[0]; if (Test-Path $p) { Copy-Item $p (Join-Path "$stage\licenses" $l[1]) }
