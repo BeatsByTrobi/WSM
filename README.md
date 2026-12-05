@@ -11,7 +11,7 @@ After setup, add an app through the WSM library or open a supported Mac installe
 
 Please search existing [issues](https://github.com/mxhm11cr/WSM/issues) before opening a new one. Add useful details and diagnostics to an existing report when it matches your problem, rather than posting duplicates or repeated requests for updates. This project is still at the beginning: we need time to investigate, test and improve it. Thank you for giving us room to work and helping with clear, respectful reports.
 
-[Download 0.2.5](https://github.com/mxhm11cr/WSM/releases/download/v0.2.5/WSM-Setup-0.2.5.exe) · [Getting started](#getting-started) · [Features](#features) · [Screenshots](#screenshots) · [Performance](#performance) · [How it works](#how-it-works) · [FAQ](#faq)
+[Download 0.2.5](https://github.com/mxhm11cr/WSM/releases/download/v0.2.5/WSM-Setup-0.2.5.exe) · [Getting started](#getting-started) · [Discord](https://discord.gg/zNdGDS4hW) · [Features](#features) · [Screenshots](#screenshots) · [Performance](#performance) · [How it works](#how-it-works) · [FAQ](#faq)
 
 ## See it running
 
@@ -174,6 +174,8 @@ The native components use C++20, CMake, MSVC and WebView2. Extract the Microsoft
 ## Contributing, support and security
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a PR. Behavioral changes require real WSM testing before merging; untested work should remain a draft until a maintainer or trusted tester verifies it. Use the [issue forms](https://github.com/mxhm11cr/WSM/issues/new/choose) and [diagnostic instructions](SUPPORT.md) for setup and runtime problems. Please follow the [community conduct guidelines](CODE_OF_CONDUCT.md).
+
+Join the [WSM Discord community](https://discord.gg/zNdGDS4hW) for discussion, community help and testing feedback. Reproducible bug reports should still use GitHub's issue forms so logs and progress stay together.
 
 Report vulnerabilities privately following [SECURITY.md](SECURITY.md), rather than posting exploit details in public issues.
 
