@@ -50,6 +50,7 @@ https://github.com/user-attachments/assets/dc418428-faef-4d71-acfd-998a7267f0c0
 - **Individual app windows** — macOS applications appear alongside Windows applications, with their own taskbar icons.
 - **Native-style sizing and menus** — resize app windows from their edges; app scaling follows Windows display scaling, and the app's real File, Edit and View menus appear on hover.
 - **Fullscreen apps** — use the green window button, F11 or Alt+Enter; press Esc to return to the previous window size.
+- **Full macOS desktop** — click **macOS Desktop** in the library (or use the tray menu, or run `wsmlaunch.exe --desktop`) to see the whole macOS screen, with the menu bar, Dock, Finder desktop and wallpaper, in one resizable window. Press F11 for fullscreen; close the window to go back to separate app windows.
 - **App library and installation** — manage apps from WSM or open supported `.dmg`, `.pkg`, and `.app` files.
 - **System Apps folder** — 38 built-in macOS apps, including Finder, System Settings, Terminal, Activity Monitor, Console, Disk Utility, Calculator, Notes and Preview.
 - **Xcode workflows** — automated first-launch component setup and license handling, including after Xcode updates.
@@ -150,6 +151,8 @@ WSM uses a virtualized macOS runtime behind the scenes. Its goal is to integrate
 ### Will every Mac app work?
 
 Compatibility varies with the app, its architecture, and its requirements. Some applications or integrations may not work yet.
+
+WSM's macOS runs on your PC's Intel or AMD processor, so it needs apps that include Intel (x86-64) code: "Universal" or "Intel" downloads. An app built only for Apple silicon can't start; WSM marks it "Apple silicon only" in the library and says so when you try to open it. If an app starts but then quits before showing a window, WSM tells you that too, and the diagnostic report in Settings includes the launch log.
 
 ### Can I access Windows files?
 

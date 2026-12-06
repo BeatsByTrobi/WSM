@@ -46,7 +46,7 @@ const SYSTEM_APPS = [
 const SYSTEM_APP_IDS = new Set(SYSTEM_APPS.map((app) => app.id));
 
 const state = {
-  apps: [], runtime: "unknown", setup: null, busy: new Set(), running: new Set(),
+  apps: [], runtime: "unknown", setup: null, busy: new Set(), running: new Set(), runningIds: new Set(), desktop: false,
   menuFor: null, install: null, lastJobSeen: 0, justInstalled: new Set(), glow: new Map(),
 };
 
@@ -75,7 +75,8 @@ const RUNTIME_COPY = {
 function renderStatus() {
   let s = RUNTIME_COPY[state.runtime] || { tone: "idle", text: "Checking the runtime…" };
   if (state.setup && state.setup.running) s = { tone: "busy", text: state.setup.state === "downloading" ? "Downloading macOS…" : `Installing the runtime · ${Math.round(state.setup.percent || 0)}%` };
-  if (state.runtime === "ready" && state.running.size) s = { tone: "ready", text: `Ready · ${state.running.size} open` };
+  if (state.runtime === "ready" && state.desktop) s = { tone: "ready", text: "Ready · macOS desktop open" };
+  else if (state.runtime === "ready" && state.running.size) s = { tone: "ready", text: `Ready · ${state.running.size} open` };
   const pill = $("status");
   pill.dataset.tone = s.tone;
   if ($("status-text").textContent !== s.text) $("status-text").textContent = s.text;
@@ -159,7 +160,9 @@ function syncTileState(node, app) {
     node.querySelector("img").src = `${API}/api/apps/icon?id=${encodeURIComponent(app.id)}&t=${Date.now()}`;
   }
   const busy = state.busy.has(app.id);
-  const running = state.running.has(app.name);
+  // By bundle identifier: a window's process name can differ from the app's display name
+  // ("Orbit" vs "Orbit Browser"), which left such apps on "Opening…".
+  const running = state.runningIds.has(app.id) || state.running.has(app.name);
   node.toggleAttribute("data-busy", busy);
   node.toggleAttribute("data-running", running && !busy);
   const note = busy ? "Opening…" : running ? "Open" : app.requires_arm64_translation ? "Apple silicon only" : "";
@@ -283,19 +286,52 @@ function renderSystemApps(shelf) {
 async function openApp(app) {
   if (state.busy.has(app.id)) return;
   state.busy.add(app.id); renderApps();
+  const done = () => { state.busy.delete(app.id); renderApps(); };
   try {
     const r = await api("/api/apps/launch", { method: "POST", body: app.id });
-    if (r.ok === false) toast(r.error || `${app.name} couldn't open.`, "bad");
-    else if (r.hint) toast(r.hint);
-  } catch { toast("WSM's background service isn't responding. Close and reopen WSM.", "bad"); }
-  // Keep bouncing until its window shows up (or give up after a while).
+    // macOS refused it (e.g. an Apple-silicon-only build): say why instead of "Opening…".
+    if (r.ok === false) { toast(r.error || `${app.name} couldn't open.`, "bad"); done(); return; }
+    if (r.hint) toast(r.hint);
+  } catch { toast("WSM's background service isn't responding. Close and reopen WSM.", "bad"); done(); return; }
+  // Keep bouncing until its window shows up, the service reports a problem, or a while passes.
   const t0 = Date.now();
-  const wait = setInterval(() => {
-    if (state.running.has(app.name) || Date.now() - t0 > 45000) {
-      clearInterval(wait); state.busy.delete(app.id); renderApps();
+  let checking = false;
+  const wait = setInterval(async () => {
+    if (checking) return;
+    checking = true;
+    let s = null;
+    try { s = await api(`/api/apps/launch/status?id=${encodeURIComponent(app.id)}`); } catch {}
+    checking = false;
+    const shown = (s && s.open) || state.runningIds.has(app.id) || state.running.has(app.name);
+    if (shown) { clearInterval(wait); done(); return; }
+    if (s && s.error) { clearInterval(wait); toast(s.error, "bad"); done(); return; }
+    if (Date.now() - t0 > 90000) {
+      clearInterval(wait); done();
+      toast(`${app.name} is taking long to show a window. If it doesn't appear, open the macOS Desktop to see what it's doing.`);
     }
-  }, 400);
+  }, 700);
 }
+
+// ---------- macOS desktop ----------
+function renderDesktop() {
+  const b = $("open-desktop");
+  b.setAttribute("aria-pressed", String(state.desktop));
+  const label = state.desktop ? "Close desktop" : "macOS Desktop";
+  if ($("open-desktop-label").textContent !== label) $("open-desktop-label").textContent = label;
+}
+$("open-desktop").onclick = async () => {
+  const b = $("open-desktop");
+  b.disabled = true;
+  try {
+    const r = await api("/api/desktop", { method: "POST", body: state.desktop ? "off" : "on" });
+    if (r.ok === false) toast(r.error || "Couldn't open the macOS desktop.", "bad");
+    else {
+      state.desktop = !!r.enabled;
+      if (state.desktop) toast("The macOS desktop opens in its own window. F11 makes it fullscreen; close it to go back to separate app windows.", "ok");
+    }
+  } catch { toast("WSM's background service isn't responding. Close and reopen WSM.", "bad"); }
+  finally { b.disabled = false; renderDesktop(); }
+};
 
 // ---------- installing ----------
 async function addApp() {
@@ -701,10 +737,13 @@ async function refreshApps() {
 }
 async function refreshRuntime() {
   try {
-    const [vm, setup, wins] = await Promise.all([api("/api/vm/status"), api("/api/provision/status"), api("/api/windows")]);
+    const [vm, setup, wins, open] = await Promise.all([api("/api/vm/status"), api("/api/provision/status"), api("/api/windows"),
+                                                       api("/api/apps/running").catch(() => null)]);
     state.runtime = setup && setup.vm_exists === false ? "not_installed" : vm.state;
     state.setup = setup;
     state.running = new Set(Array.isArray(wins) ? wins.map((w) => w.title) : []);
+    state.runningIds = new Set(open && Array.isArray(open.bundles) ? open.bundles : []);
+    state.desktop = !!(open && open.desktop);
     if (vm.ram_mb) {
       const used = vm.working_set_mb || 0;
       $("rt-mem").textContent = used
@@ -715,6 +754,7 @@ async function refreshRuntime() {
   } catch { state.runtime = "unknown"; }
   renderStatus();
   renderApps();
+  renderDesktop();
 }
 
 // The runtime's disk speed matters more than anything else. Say so once if it's a hard disk.

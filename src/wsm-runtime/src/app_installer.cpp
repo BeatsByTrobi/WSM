@@ -296,7 +296,7 @@ void AppInstaller::run(uint64_t, std::string path, bool open_after, bool builtin
     install_cmd = "zsh ~/Library/Caches/WSM/wsm-install.sh ~/" + inbox + "/" + remote_name + " ~/Library/Caches/WSM/icons; "
                   "rc=$?; rm -f ~/" + inbox + "/" + remote_name + "; exit $rc";
     }
-    struct Found { std::string id, name, ver, app, png; };
+    struct Found { std::string id, name, ver, app, png, arch; };
     std::vector<Found> found;
     std::string last_error;
     int rc = streamer_.guest_exec(
@@ -307,7 +307,8 @@ void AppInstaller::run(uint64_t, std::string path, bool open_after, bool builtin
             else if (line.rfind("ERROR ", 0) == 0) last_error = line.substr(6);
             else if (line.rfind("APP ", 0) == 0) {
                 auto f = split(line.substr(4), '\t');
-                if (f.size() >= 5 && !f[0].empty()) found.push_back({f[0], f[1], f[2], f[3], f[4]});
+                if (f.size() >= 5 && !f[0].empty())
+                    found.push_back({f[0], f[1], f[2], f[3], f[4], f.size() >= 6 ? f[5] : std::string()});
             }
         });
     if (rc != 0 || found.empty()) {
@@ -333,7 +334,11 @@ void AppInstaller::run(uint64_t, std::string path, bool open_after, bool builtin
         info.bundle_path = a.app;                         // path inside the runtime
         info.executable_path = a.app;
         info.icon_path = fs::exists(png, ec) ? png : std::string();
-        info.arch = BinaryArch::Universal;
+        // What the main executable contains (reported by the install script). Unknown stays
+        // launchable; an arm64-only app is marked so the library can say so before it's opened.
+        info.arch = a.arch == "arm64" ? BinaryArch::Arm64 : a.arch == "x86_64" ? BinaryArch::X86_64
+                                                       : BinaryArch::Universal;
+        info.requires_arm64_translation = info.arch == BinaryArch::Arm64;
         {
             std::lock_guard<std::mutex> lk(registry_mu_);
             registry_.upsert(info);
@@ -354,7 +359,9 @@ void AppInstaller::run(uint64_t, std::string path, bool open_after, bool builtin
     if (open_after) {
         set(95, "Opening " + names.front());
         std::string lerr;
-        streamer_.launch_app(ids.front(), lerr);
+        bool permanent = false;
+        if (!streamer_.launch_app(ids.front(), lerr, found.front().app, names.front(), &permanent) && !permanent)
+            streamer_.mark_launch_waiting(ids.front());
     }
     std::lock_guard<std::mutex> lk(mu_);
     st_.percent = 100;

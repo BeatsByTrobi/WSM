@@ -92,7 +92,9 @@ try {
   }
   var u = $.NSURL.fileURLWithPath(png), ws = $.NSWorkspace.sharedWorkspace, sc = $.NSScreen.mainScreen;
   var cur = ws.desktopImageURLForScreen(sc);
-  if (!cur || cur.isNil() || ObjC.unwrap(cur.path) != png) ws.setDesktopImageURLForScreenOptionsError(u, sc, $(), null);
+  // Desktop mode shows macOS's real wallpaper; leave it alone then.
+  if (!fm.fileExistsAtPath(dir + "/desktop-mode") &&
+      (!cur || cur.isNil() || ObjC.unwrap(cur.path) != png)) ws.setDesktopImageURLForScreenOptionsError(u, sc, $(), null);
 } catch (e) {}
 var f = $.NSScreen.mainScreen.frame;
 out("S " + Math.round(f.size.width) + " " + Math.round(f.size.height));
@@ -389,8 +391,60 @@ void WindowStreamer::set_guest_clipboard(const std::string& text) {
     }).detach();
 }
 
-bool WindowStreamer::launch_app(const std::string& app, std::string& err) {
-    auto cmd = gui_open_command(app);
+void WindowStreamer::log_line(const std::string& line) const {
+    std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app) << line << "\n";
+}
+
+bool WindowStreamer::launching() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    const int64_t now = now_ms();
+    for (const auto& [app, since] : pending_launches_) if (now - since < kLaunchWindowMs) return true;
+    return false;
+}
+
+void WindowStreamer::mark_launch_waiting(const std::string& app) {
+    std::lock_guard<std::mutex> lk(mu_);
+    launch_errors_.erase(app);
+    pending_launches_[app] = now_ms();
+}
+
+void WindowStreamer::fail_launch(const std::string& app, const std::string& message) {
+    std::lock_guard<std::mutex> lk(mu_);
+    pending_launches_.erase(app);
+    launch_errors_[app] = message;
+}
+
+std::vector<std::string> WindowStreamer::open_bundles() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    std::set<std::string> ids;
+    for (const auto& [wid, g] : wins_) if (!g.bundle.empty()) ids.insert(g.bundle);
+    return {ids.begin(), ids.end()};
+}
+
+std::string WindowStreamer::launch_status_json(const std::string& app) const {
+    auto esc = [](const std::string& s) {
+        std::string o;
+        for (unsigned char c : s) {
+            if (c == '"' || c == '\\') { o += '\\'; o += static_cast<char>(c); }
+            else if (c == '\n') o += "\\n";
+            else if (c >= 0x20) o += static_cast<char>(c);
+        }
+        return o;
+    };
+    std::lock_guard<std::mutex> lk(mu_);
+    bool open = false;
+    for (const auto& [wid, g] : wins_) if (g.bundle == app) open = true;
+    auto p = pending_launches_.find(app);
+    const bool pending = p != pending_launches_.end() && now_ms() - p->second < kLaunchWindowMs;
+    auto e = launch_errors_.find(app);
+    return std::string("{\"pending\":") + (pending ? "true" : "false") + ",\"open\":" + (open ? "true" : "false") +
+           ",\"error\":\"" + (e == launch_errors_.end() ? std::string() : esc(e->second)) + "\"}";
+}
+
+bool WindowStreamer::launch_app(const std::string& app, std::string& err, const std::string& bundle_path,
+                                const std::string& display_name, bool* permanent) {
+    if (permanent) *permanent = false;
+    auto cmd = app_launch_command(app, bundle_path);
     int timeout_ms = 30000;
     if (app == "com.apple.dt.Xcode") {
         // Xcode's first launch (also after each update) installs system components and asks for
@@ -403,6 +457,7 @@ bool WindowStreamer::launch_app(const std::string& app, std::string& err) {
         // The user asked for it: its windows may show now (also when it was started hidden).
         std::lock_guard<std::mutex> lk(mu_);
         if (hidden_bundle_ == app) hidden_bundle_.clear();
+        launch_errors_.erase(app);
         bool visible = false;
         for (const auto& [wid, window] : wins_)
             if (window.bundle == app || window.owner == app ||
@@ -412,12 +467,58 @@ bool WindowStreamer::launch_app(const std::string& app, std::string& err) {
     std::string out;
     int rc = quick(cmd, &out, timeout_ms);
     if (rc != 0) {
-        { std::lock_guard<std::mutex> lock(mu_); pending_launches_.erase(app); }
-        err = out.empty() ? ("exit " + std::to_string(rc)) : out; return false;
+        // rc -1: the runtime's shell isn't reachable (yet) — the caller retries. Anything else
+        // is macOS's answer: say what it means.
+        const bool fatal = rc != -1 && launch_failure_permanent(rc, out);
+        err = rc == -1 ? std::string("The macOS runtime isn't answering yet.")
+                       : launch_failure_message(display_name, rc, out);
+        log_line("launch " + app + (bundle_path.empty() ? "" : " (" + bundle_path + ")") + " failed, exit " +
+                 std::to_string(rc) + ": " + out);
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            if (fatal) { pending_launches_.erase(app); launch_errors_[app] = err; }
+            else if (rc != -1) pending_launches_.erase(app);
+        }
+        if (permanent) *permanent = fatal;
+        return false;
     }
     last_input_ms_.store(now_ms());
     if (app.find('/') == std::string::npos && app.find('.') != std::string::npos) remember_recent(app);
+    if (!bundle_path.empty() && is_guest_app_path(bundle_path)) watch_launch(app, bundle_path, display_name);
     return true;
+}
+
+// `open` returns as soon as macOS accepted the request; an app that crashes while starting
+// left the library on "Opening…" with nothing to show for it. Check on it until a window shows.
+void WindowStreamer::watch_launch(const std::string& app, const std::string& bundle_path, const std::string& name) {
+    std::thread([this, app, bundle_path, name] {
+        const int64_t started = now_ms();
+        for (int second = 1; second <= 30 && running_.load(); ++second) {
+            Sleep(1000);
+            {
+                std::lock_guard<std::mutex> lk(mu_);
+                auto p = pending_launches_.find(app);
+                if (p == pending_launches_.end() || p->second > started) return;   // shown, failed, or relaunched
+            }
+            if (second != 6 && second != 15 && second != 30) continue;
+            std::string out;
+            const int rc = quick(app_running_command(bundle_path), &out, 15000, false);
+            if (rc != 1) continue;          // running (0), or the check itself didn't run (-1)
+            std::string crash;
+            if (auto c = out.find("CRASH "); c != std::string::npos) {
+                crash = out.substr(c + 6);
+                if (auto nl = crash.find_first_of("\r\n"); nl != std::string::npos) crash.resize(nl);
+            }
+            const std::string who = name.empty() ? std::string("The app") : name;
+            std::string message = who + " started but quit before showing a window.";
+            message += crash.empty() ? " Try opening it again; if it keeps happening, save a diagnostic report in Settings."
+                                     : " macOS saved a crash report (" + crash + ") in ~/Library/Logs/DiagnosticReports.";
+            log_line("launch " + app + " (" + bundle_path + ") exited before its first window" +
+                     (crash.empty() ? std::string() : ", crash report " + crash));
+            fail_launch(app, message);
+            return;
+        }
+    }).detach();
 }
 
 void WindowStreamer::remember_recent(const std::string& id) {
@@ -648,7 +749,52 @@ bool WindowStreamer::debug_dump_frame(uint32_t wid, const std::string& path) {
 
 size_t WindowStreamer::window_count() const {
     std::lock_guard<std::mutex> lk(mu_);
-    return wins_.size() - wins_.count(kMenuBarWid);   // WSM's menu bar strip is no app window
+    // WSM's menu bar strip is no app window; the desktop window counts as one: the runtime
+    // must not rest under it.
+    return wins_.size() - wins_.count(kMenuBarWid) + (desktop_mode_.load() ? 1 : 0);
+}
+
+void WindowStreamer::sync_desktop_window(bool bring_to_front) {
+    if (!desktop_mode_.load()) return;
+    int sw, sh;
+    { std::lock_guard<std::mutex> lk(mu_); sw = screen_w_; sh = screen_h_; }
+    proto::WindowDescriptor d{};
+    d.window_id = kDesktopWindowId;
+    d.pid = 0;
+    d.style_flags = 1u << 7;          // desktop: resizable Windows frame, aspect kept, F11 fullscreen
+    d.bounds = {0, 0, sw, sh};        // input arrives in runtime screen points
+    d.visible = 1;
+    d.focused = bring_to_front ? 1 : 0;
+    compositor_.create_or_update_window(d, "macOS Desktop - WSM");
+    desk_full_.store(true);
+    cap_kick_.store(true); cap_cv_.notify_one();
+    std::thread([this] {
+        for (int i = 0; i < 20; ++i) {
+            Sleep(50);
+            if (compositor_.set_window_identity(kDesktopWindowId, "WSM.MacDesktop", "")) break;
+        }
+    }).detach();
+}
+
+void WindowStreamer::set_desktop_mode(bool on) {
+    if (desktop_mode_.exchange(on) == on) {
+        if (on) sync_desktop_window(true);   // asked again: bring the window back to the front
+        return;
+    }
+    log_line(on ? "desktop mode on" : "desktop mode off");
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        pid_empty_since_.clear();
+        for (auto& [wid, g] : wins_) {
+            if (on) { compositor_.destroy_window(kIdBase | wid); g.created = false; }
+            else { g.last_hash = 0; sync_host_window(g); }
+        }
+    }
+    if (on) sync_desktop_window(true);
+    else { compositor_.destroy_window(kDesktopWindowId); cap_reset_.store(true); }
+    cap_kick_.store(true); cap_cv_.notify_one();
+    if (watching_.load())
+        std::thread([this, on] { quick(desktop_mode_guest_command(on), nullptr, 30000); }).detach();
 }
 
 void WindowStreamer::watch_loop() {
@@ -734,8 +880,8 @@ void WindowStreamer::watch_loop() {
                 if (line.rfind("S ", 0) == 0) {
                     int w = 0, h = 0;
                     if (std::sscanf(line.c_str() + 2, "%d %d", &w, &h) == 2 && w > 0 && h > 0) {
-                        std::lock_guard<std::mutex> lk(mu_);
-                        screen_w_ = w; screen_h_ = h;
+                        { std::lock_guard<std::mutex> lk(mu_); screen_w_ = w; screen_h_ = h; }
+                        sync_desktop_window();
                     }
                     if (!watching_.exchange(true)) {
                         std::thread([this] {
@@ -749,6 +895,10 @@ void WindowStreamer::watch_loop() {
                                 std::string out;
                                 int trc = guest_exec("zsh ~/Library/Caches/WSM/wsm-trim.sh", &out, 120000);
                                 trim_report_ = out;
+                                // The profile hides the Dock again; desktop mode shows it. A runtime
+                                // left in desktop mode by an earlier WSM goes back to per-app mode.
+                                quick(desktop_mode_.load() ? desktop_mode_guest_command(true)
+                                                           : desktop_mode_cleanup_command(), nullptr, 30000);
                                 prewarm_apps();
                                 mount_share();
                                 if (trc == 0) {
@@ -947,6 +1097,8 @@ void WindowStreamer::apply_window_list(const std::string& list) {
         for (auto& [wid, g] : wins_) {
             if (!app_layer(g.layer) || g.owner == "Finder" || g.bundle == "com.apple.finder" ||
                 now_count.count(g.pid) || list == kDisconnected) continue;
+            // Desktop mode is macOS's own behaviour: closing a window leaves its app running.
+            if (desktop_mode_.load()) continue;
             // Only when the user closed it: a window an app replaces by itself (Xcode's welcome
             // window, a splash or progress window) must never take the whole app down.
             const auto closed = user_close_ms_.find(g.pid);
@@ -1006,6 +1158,7 @@ void WindowStreamer::apply_window_list(const std::string& list) {
 
 // Caller holds mu_.
 void WindowStreamer::sync_host_window(GuestWin& g) {
+    if (desktop_mode_.load()) return;   // the desktop window shows every app
     if (g.wid == kMenuBarWid || g.menubar_child) {
         proto::WindowDescriptor d{};
         d.window_id = kIdBase | g.wid;
@@ -1263,6 +1416,9 @@ void WindowStreamer::capture_loop() {
             std::lock_guard<std::mutex> lk(mu_);
             for (auto& [wid, g] : wins_) list.push_back(g);
         }
+        if (cap_reset_.exchange(false)) { prev.clear(); prev_geom.clear(); redo.clear(); }
+        const bool desktop = desktop_mode_.load();
+        if (desktop) list.clear();          // one window for the whole screen, nothing to crop
         auto alive = [&](uint32_t wid) { for (auto& g : list) if (g.wid == wid) return true; return false; };
         for (auto it = prev.begin(); it != prev.end();) it = alive(it->first) ? std::next(it) : prev.erase(it);
         for (auto it = prev_geom.begin(); it != prev_geom.end();) it = alive(it->first) ? std::next(it) : prev_geom.erase(it);
@@ -1273,7 +1429,7 @@ void WindowStreamer::capture_loop() {
             for (auto it = frames_by_win_.begin(); it != frames_by_win_.end();)
                 it = alive(it->first) ? std::next(it) : frames_by_win_.erase(it);
         }
-        if (list.empty()) {
+        if (list.empty() && !desktop) {
             std::unique_lock<std::mutex> lk(cap_mu_);
             cap_cv_.wait_for(lk, std::chrono::milliseconds(150));
             continue;
@@ -1355,6 +1511,41 @@ void WindowStreamer::capture_loop() {
                     menubar_x0_ = static_cast<int>(x0 / sx);
                     menubar_x1_ = static_cast<int>(x1 / sx);
                     menubar_h_ = static_cast<int>(bar_h / sy);
+                }
+            }
+        }
+
+        if (desktop) {
+            // The whole screen: convert what changed into the desktop frame, upload that part.
+            const size_t bytes = static_cast<size_t>(fw) * fh * 4;
+            bool full = desk_full_.exchange(false) || desk_px_.size() != bytes;
+            if (desk_px_.size() != bytes) desk_px_.assign(bytes, 0);
+            if (full) { dx0 = 0; dy0 = 0; dx1 = fw; dy1 = fh; }
+            dx0 = std::max(dx0, 0); dy0 = std::max(dy0, 0); dx1 = std::min(dx1, fw); dy1 = std::min(dy1, fh);
+            const bool changed = dx1 > dx0 && dy1 > dy0;
+            if (changed) {
+                for (int row = dy0; row < dy1; ++row) {
+                    const uint8_t* r = src + (static_cast<size_t>(row) * fw + dx0) * bpp;
+                    uint8_t* d = &desk_px_[(static_cast<size_t>(row) * fw + dx0) * 4];
+                    if (bpp == 4) {
+                        std::memcpy(d, r, static_cast<size_t>(dx1 - dx0) * 4);
+                        for (int c = 0; c < dx1 - dx0; ++c) d[c * 4 + 3] = 255;
+                    } else {
+                        for (int c = dx0; c < dx1; ++c, r += 3, d += 4) { d[0] = r[2]; d[1] = r[1]; d[2] = r[0]; d[3] = 255; }
+                    }
+                }
+            }
+            if (fb_lock.owns_lock()) fb_lock.unlock();
+            if (changed) {
+                const bool ok = full
+                    ? compositor_.present_bgra_frame(kDesktopWindowId, fw, fh, fw * 4, desk_px_.data())
+                    : compositor_.present_bgra_frame(kDesktopWindowId, fw, fh, fw * 4, desk_px_.data(),
+                                                     dx0, dy0, dx1 - dx0, dy1 - dy0);
+                if (ok) {
+                    frames_.fetch_add(1);
+                    if (diag_wait_.exchange(false)) diag_lat_ms_.store(now_ms() - last_input_ms_.load());
+                } else {
+                    desk_full_.store(true);   // window not there yet (or resized): send all of it next time
                 }
             }
         }
@@ -1588,6 +1779,7 @@ void WindowStreamer::input_loop() {
 }
 
 bool WindowStreamer::on_mouse_move(const proto::InputMouseMoveEvent& ev) {
+    if (ev.window_id == kDesktopWindowId) { queue_abs(ev.x, ev.y, false); return true; }
     GuestWin g;
     if (!lookup(ev.window_id, g)) return false;
     // Hover alone stays on VNC (no screendump churn), but right after a click, key or scroll
@@ -1597,6 +1789,22 @@ bool WindowStreamer::on_mouse_move(const proto::InputMouseMoveEvent& ev) {
 }
 
 bool WindowStreamer::on_mouse_button(const proto::InputMouseButtonEvent& ev) {
+    if (ev.window_id == kDesktopWindowId) {
+        // The whole screen: every click goes where it lands, macOS decides what it activates.
+        if (ev.button > 2) return true;
+        const uint32_t bit = 1u << ev.button;
+        release_held_input(false, {}, static_cast<int>(ev.button));
+        queue_abs(ev.x, ev.y);
+        {
+            std::lock_guard<std::mutex> lk(held_mu_);   // released if Windows loses the button
+            if (ev.pressed) held_buttons_ |= bit;
+            else held_buttons_ &= ~bit;
+        }
+        const char* b = ev.button == 1 ? "right" : ev.button == 2 ? "middle" : "left";
+        queue_events(std::string("E{\"type\":\"btn\",\"data\":{\"down\":") + (ev.pressed ? "true" : "false") +
+                     ",\"button\":\"" + b + "\"}}");
+        return true;
+    }
     GuestWin g;
     if (!lookup(ev.window_id, g)) return false;
     if (ev.button > 2) return true;
@@ -1625,10 +1833,14 @@ bool WindowStreamer::on_mouse_button(const proto::InputMouseButtonEvent& ev) {
 
 bool WindowStreamer::on_scroll(const proto::InputScrollEvent& ev) {
     GuestWin g;
-    if (!lookup(ev.window_id, g)) return false;
     release_held_input(false);
-    if (!focus_guest_window(g, true, g.x + ev.x, g.y + ev.y)) return true;
-    queue_abs(g.x + ev.x, g.y + ev.y);
+    if (ev.window_id == kDesktopWindowId) {
+        queue_abs(ev.x, ev.y);
+    } else {
+        if (!lookup(ev.window_id, g)) return false;
+        if (!focus_guest_window(g, true, g.x + ev.x, g.y + ev.y)) return true;
+        queue_abs(g.x + ev.x, g.y + ev.y);
+    }
     wheel_remainder_ += ev.delta_y;
     int steps = static_cast<int>(wheel_remainder_);
     wheel_remainder_ -= steps;
@@ -1833,8 +2045,9 @@ void WindowStreamer::fit_offscreen_windows() {
     int sw = 0, sh = 0, top_limit = 0;
     {
         std::lock_guard<std::mutex> lk(mu_);
-        // Not while the user is busy in the runtime: the drag uses the same pointer.
-        if (now_ms() - last_input_ms_.load() < 1500) return;
+        // Not while the user is busy in the runtime: the drag uses the same pointer. Not in
+        // desktop mode either: the whole screen is in view and its windows are the user's to place.
+        if (desktop_mode_.load() || now_ms() - last_input_ms_.load() < 1500) return;
         {
             std::lock_guard<std::mutex> hk(held_mu_);
             if (held_buttons_) return;
@@ -1896,7 +2109,8 @@ void WindowStreamer::menubar_loop() {
             menubar_pid_ = 0;
         };
         auto it = fid ? wins_.find(static_cast<uint32_t>(fid & 0xFFFFFFFFu)) : wins_.end();
-        if (it == wins_.end() || !app_layer(it->second.layer) || menubar_h_ <= 0 || menubar_x1_ <= menubar_x0_) { hide(); continue; }
+        // The desktop window shows macOS's own menu bar: no separate strip.
+        if (desktop_mode_.load() || it == wins_.end() || !app_layer(it->second.layer) || menubar_h_ <= 0 || menubar_x1_ <= menubar_x0_) { hide(); continue; }
         const GuestWin& g = it->second;
         // The app window as it is on the Windows desktop (wherever the user dragged it).
         if (!have_rect) { hide(); continue; }
@@ -1987,6 +2201,16 @@ void WindowStreamer::on_resize_drag(uint64_t window_id, int phase, int edge, int
 }
 
 bool WindowStreamer::on_window_action(const proto::WindowActionEvent& ev) {
+    if (ev.window_id == kDesktopWindowId) {
+        // Closing the desktop window goes back to one Windows window per app. (Off the
+        // compositor's thread: leaving re-creates every app window through the compositor.)
+        if (ev.action == static_cast<uint32_t>(proto::WindowActionKind::Close))
+            std::thread([this] { set_desktop_mode(false); }).detach();
+        else if (ev.action == static_cast<uint32_t>(proto::WindowActionKind::Resize)) {
+            desk_full_.store(true); cap_kick_.store(true); cap_cv_.notify_one();
+        }
+        return true;
+    }
     GuestWin g;
     if (!lookup(ev.window_id, g)) return (ev.window_id & kIdBase) != 0;
     if (ev.action == static_cast<uint32_t>(proto::WindowActionKind::Focus)) {

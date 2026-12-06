@@ -46,8 +46,29 @@ public:
     // Empty title-bar area (uniform pixels near the top) drags natively on Windows.
     int hit_caption(uint64_t window_id, int x, int y);
 
-    // Opens an app inside the runtime by bundle identifier (falls back to a path/name).
-    bool launch_app(const std::string& bundle_id_or_path, std::string& err);
+    // Opens an app inside the runtime by bundle identifier (falls back to a path/name). With the
+    // app's bundle path inside macOS the bundle itself is opened (see app_launch_command), and
+    // the launch is watched: an app that quits before showing a window is reported.
+    // `permanent` (optional) is set when retrying can't help (e.g. Apple-silicon-only app);
+    // err is then a sentence for the user.
+    bool launch_app(const std::string& bundle_id_or_path, std::string& err,
+                    const std::string& bundle_path = {}, const std::string& display_name = {},
+                    bool* permanent = nullptr);
+    // A launch requested while the runtime is still waking (retried in the background).
+    void mark_launch_waiting(const std::string& bundle_id);
+    // Ends a pending launch with an error the library shows to the user.
+    void fail_launch(const std::string& bundle_id, const std::string& message);
+    // {"pending":bool,"open":bool,"error":"..."} for the library's "Opening…" state.
+    std::string launch_status_json(const std::string& bundle_id) const;
+    // Bundle identifiers of apps with a window on the Windows desktop.
+    std::vector<std::string> open_bundles() const;
+
+    // Desktop mode: the whole macOS screen (menu bar, Dock, desktop) in one resizable Windows
+    // window, instead of one Windows window per app. Safe to call any time; when the runtime
+    // isn't up yet, the window shows once it is.
+    void set_desktop_mode(bool on);
+    bool desktop_mode() const noexcept { return desktop_mode_.load(); }
+    static constexpr uint64_t kDesktopWindowId = (1ull << 40) | 0xFFFFFFFFull;
     // Runs a shell command inside the runtime as the runtime user. Returns exit code.
     int guest_exec(const std::string& command, std::string* out = nullptr, uint32_t timeout_ms = 60000,
                    const std::function<void(const std::string&)>& on_line = {}) const;
@@ -70,7 +91,10 @@ public:
 
     bool watching() const noexcept { return watching_.load(); }
     bool desktop_ready() const noexcept { return watching_ && setup_detection_known_ && !setup_active_; }
-    bool launching() const { std::lock_guard<std::mutex> lock(mu_); return !pending_launches_.empty(); }
+    // A launch counts as in flight for kLaunchWindowMs at most: an app that never shows a window
+    // must not keep the runtime from resting forever.
+    static constexpr int64_t kLaunchWindowMs = 90000;
+    bool launching() const;
     bool setup_active() const noexcept { return setup_active_.load(); }
     bool setup_needs_attention() const noexcept { return setup_needs_attention_.load(); }
     // Monotonic ms (steady_clock) of the last command, copy or input sent to the runtime.
@@ -193,6 +217,15 @@ private:
     mutable std::mutex mu_;
     std::map<uint32_t, GuestWin> wins_;
     std::map<std::string, int64_t> pending_launches_;
+    std::map<std::string, std::string> launch_errors_;   // last failed launch per app (guarded by mu_)
+    void watch_launch(const std::string& bundle_id, const std::string& bundle_path, const std::string& name);
+    void log_line(const std::string& line) const;
+
+    std::atomic<bool> desktop_mode_{false};
+    void sync_desktop_window(bool bring_to_front = false);   // creates/updates the desktop window
+    std::vector<uint8_t> desk_px_;       // capture thread only: last desktop frame (BGRA)
+    std::atomic<bool> desk_full_{true};  // next desktop frame uploads whole (new window, resize)
+    std::atomic<bool> cap_reset_{false}; // app windows were re-created: present every one again
     std::map<uint32_t, std::pair<int, int>> pid_offset_;  // host = runtime + offset
     uint64_t resize_window_ = 0;                          // edge drag in progress (mu_)
     std::pair<int, int> resize_anchor_{0, 0};

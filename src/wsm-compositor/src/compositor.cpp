@@ -71,6 +71,7 @@ struct WindowEntry {
     bool fullscreen = false;
     bool suppress_escape_release = false;
     bool menu = false;
+    bool desktop = false;        // the whole guest screen: user-sized frame, aspect kept
     RECT restored_rect{};
     LONG_PTR restored_style = 0;
     uint64_t frames_presented = 0;
@@ -208,8 +209,10 @@ struct RootlessCompositor::Impl {
     WindowViewport frame_view(const WindowEntry& entry, int client_w, int client_h) {
         const int sw = entry.surface_w ? static_cast<int>(entry.surface_w) : entry.bounds.width;
         const int sh = entry.surface_h ? static_cast<int>(entry.surface_h) : entry.bounds.height;
-        if (entry.fullscreen || entry.bounds.width <= 0 || entry.bounds.height <= 0)
-            return window_viewport(client_w, client_h, sw, sh, entry.fullscreen);
+        // The macOS desktop window always shows the whole screen, fitted like fullscreen.
+        const bool letterbox = entry.fullscreen || entry.desktop;
+        if (letterbox || entry.bounds.width <= 0 || entry.bounds.height <= 0)
+            return window_viewport(client_w, client_h, sw, sh, letterbox);
         const float k = drawn_scale.load();
         const float d = std::max(0.25f, frame_density.load());
         // The frame at its true size (pixels / density x UI scale), top-left aligned; parts of
@@ -226,10 +229,11 @@ struct RootlessCompositor::Impl {
     void layout(WindowEntry& entry) {
         if (!entry.dcomp_visual || !entry.surface_w || !entry.surface_h) return;
         RECT client{}; GetClientRect(entry.hwnd, &client);
+        const bool letterbox = entry.fullscreen || entry.desktop;
         const auto view = frame_view(entry, client.right, client.bottom);
         D2D_MATRIX_3X2_F transform{view.width / entry.surface_w, 0, 0, view.height / entry.surface_h, view.x, view.y};
         entry.dcomp_visual->SetTransform(transform);
-        if (entry.fullscreen && !entry.background_visual) {
+        if (letterbox && !entry.background_visual) {
             if (SUCCEEDED(dcomp_device->CreateSurface(1, 1, DXGI_FORMAT_B8G8R8A8_UNORM,
                     DXGI_ALPHA_MODE_PREMULTIPLIED, &entry.background_surface))) {
                 ComPtr<ID3D11Texture2D> texture; POINT offset{};
@@ -249,7 +253,7 @@ struct RootlessCompositor::Impl {
         if (entry.background_visual) {
             D2D_MATRIX_3X2_F background{static_cast<float>(client.right), 0, 0, static_cast<float>(client.bottom), 0, 0};
             entry.background_visual->SetTransform(background);
-            entry.background_visual->SetContent(entry.fullscreen ? entry.background_surface.Get() : nullptr);
+            entry.background_visual->SetContent(letterbox ? entry.background_surface.Get() : nullptr);
         }
         dcomp_device->Commit();
     }
@@ -263,7 +267,7 @@ struct RootlessCompositor::Impl {
         int mx = static_cast<int>(x), my = static_cast<int>(y);
         // Window-local runtime points: the view covers the drawn part of the window.
         int src_w = entry.bounds.width, src_h = entry.bounds.height;
-        if (!entry.fullscreen) {
+        if (!entry.fullscreen && !entry.desktop) {
             const float k = drawn_scale.load();
             src_w = std::max(1, static_cast<int>(std::lround(view.width / k)));
             src_h = std::max(1, static_cast<int>(std::lround(view.height / k)));
@@ -293,6 +297,21 @@ struct RootlessCompositor::Impl {
         return result;
     }
 
+    // The desktop window opens centred on the primary work area at the largest size that keeps
+    // the guest screen's aspect ratio within 85% of it.
+    static RECT desktop_initial_rect(const proto::WindowRect& screen, DWORD style, DWORD ex_style) {
+        RECT work{};
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+        const int aw = work.right - work.left, ah = work.bottom - work.top;
+        const int sw = screen.width > 0 ? screen.width : 1440, sh = screen.height > 0 ? screen.height : 900;
+        const double scale = std::min({0.85 * aw / sw, 0.85 * ah / sh, 1.0});
+        RECT r{0, 0, static_cast<LONG>(sw * scale), static_cast<LONG>(sh * scale)};
+        AdjustWindowRectEx(&r, style, FALSE, ex_style);
+        const int w = r.right - r.left, h = r.bottom - r.top;
+        const int x = work.left + std::max(0, (aw - w) / 2), y = work.top + std::max(0, (ah - h) / 2);
+        return {x, y, x + w, y + h};
+    }
+
     void toggle_fullscreen(uint64_t wid) {
         std::lock_guard<std::recursive_mutex> lock(mutex);
         auto it = windows.find(wid); if (it == windows.end() || it->second->menu) return;
@@ -310,9 +329,12 @@ struct RootlessCompositor::Impl {
         } else {
             entry.fullscreen = false;
             SetWindowLongPtrW(entry.hwnd, GWL_STYLE, entry.restored_style);
+            // App windows take their size from the guest; the desktop window keeps the user's.
             const auto display = display_rect(entry);
+            const int w = entry.desktop ? entry.restored_rect.right - entry.restored_rect.left : display.right - display.left;
+            const int h = entry.desktop ? entry.restored_rect.bottom - entry.restored_rect.top : display.bottom - display.top;
             SetWindowPos(entry.hwnd, nullptr, entry.restored_rect.left, entry.restored_rect.top,
-                display.right - display.left, display.bottom - display.top, SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOOWNERZORDER);
+                w, h, SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOOWNERZORDER);
         }
         layout(entry);
         SetForegroundWindow(entry.hwnd);
@@ -403,7 +425,7 @@ struct RootlessCompositor::Impl {
                 self->drawn_scale.store(self->ui_scale.load());
                 for (auto& [id, entry] : self->windows) {
                     if (!entry->hwnd) continue;
-                    if (!entry->in_move && !entry->fullscreen) {
+                    if (!entry->in_move && !entry->fullscreen && !entry->desktop) {
                         const auto display = self->display_rect(*entry);
                         SetWindowPos(entry->hwnd, nullptr, display.left, display.top, display.right - display.left,
                                      display.bottom - display.top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
@@ -422,6 +444,18 @@ struct RootlessCompositor::Impl {
             if (it != self->hwnd_to_id.end()) wid = it->second;
         }
         if (wid == 0) return DefWindowProcW(hwnd, msg, wParam, lParam);
+
+        bool desktop_window = false;
+        {
+            std::lock_guard<std::recursive_mutex> lock(self->mutex);
+            if (auto it = self->windows.find(wid); it != self->windows.end()) desktop_window = it->second->desktop;
+        }
+        // The desktop window has a normal Windows frame: its title bar, caption buttons and
+        // double-click-to-maximize behave like any window's, nothing there goes to the guest.
+        if (desktop_window && (msg == WM_NCLBUTTONDOWN || msg == WM_NCLBUTTONUP || msg == WM_NCLBUTTONDBLCLK ||
+                               msg == WM_NCRBUTTONDOWN || msg == WM_NCRBUTTONUP || msg == WM_NCRBUTTONDBLCLK ||
+                               msg == WM_NCMBUTTONDOWN || msg == WM_NCMBUTTONUP || msg == WM_NCMBUTTONDBLCLK))
+            return DefWindowProcW(hwnd, msg, wParam, lParam);
 
         switch (msg) {
             case WM_DROPFILES: {
@@ -604,7 +638,7 @@ struct RootlessCompositor::Impl {
                 {
                     std::lock_guard<std::recursive_mutex> lock(self->mutex);
                     auto it = self->windows.find(wid);
-                    if (it == self->windows.end() || it->second->menu || it->second->fullscreen) break;
+                    if (it == self->windows.end() || it->second->menu || it->second->fullscreen || it->second->desktop) break;
                     auto& e = *it->second;
                     if (!e.sizing_edge) { e.sizing_edge = edge; phase = 0; }
                     e.anchor_right = edge == WMSZ_LEFT || edge == WMSZ_BOTTOMLEFT;
@@ -713,7 +747,8 @@ struct RootlessCompositor::Impl {
                     bool consume = false, exit = false;
                     { std::lock_guard<std::recursive_mutex> lock(self->mutex);
                       auto it = self->windows.find(wid);
-                      if (it != self->windows.end()) {
+                      // The desktop window hands Esc to macOS (F11 leaves fullscreen there).
+                      if (it != self->windows.end() && !it->second->desktop) {
                           auto& entry = *it->second;
                           consume = entry.fullscreen || entry.suppress_escape_release;
                           exit = entry.fullscreen && (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN);
@@ -755,13 +790,16 @@ struct RootlessCompositor::Impl {
             // Windows adds rounded corners and a shadow. Menu = transient, never takes focus.
             const bool popup = (desc.style_flags & (1u << 3)) != 0;
             const bool menu = (desc.style_flags & (1u << 6)) != 0;
+            const bool desktop = (desc.style_flags & (1u << 7)) != 0;
             entry->menu = menu;
+            entry->desktop = desktop;
             DWORD style = popup ? (WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX) : WS_OVERLAPPEDWINDOW;
             DWORD ex_style = WS_EX_NOREDIRECTIONBITMAP;
             if (menu) ex_style |= WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE;
-            else if (popup) ex_style |= WS_EX_APPWINDOW;
+            else if (popup || desktop) ex_style |= WS_EX_APPWINDOW;
 
-            const auto display = display_rect(*entry);
+            auto display = display_rect(*entry);
+            if (desktop) display = desktop_initial_rect(desc.bounds, style, ex_style);
             int w = display.right > display.left ? display.right - display.left : 800;
             int h = display.bottom > display.top ? display.bottom - display.top : 600;
             std::wstring wtitle = utf8_to_wide(title.empty() ? "macOS Application (WSM)" : title);
@@ -782,6 +820,13 @@ struct RootlessCompositor::Impl {
                 DwmSetWindowAttribute(hwnd, 34 /*DWMWA_BORDER_COLOR*/, &border, sizeof(border));
             }
             DragAcceptFiles(hwnd, TRUE);
+            if (desktop) {
+                // WSM's own icon (resource 1 of the service executable) on the taskbar button.
+                if (HICON icon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1))) {
+                    SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(icon));
+                    SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(icon));
+                }
+            }
             entry->hwnd = hwnd;
             ensure_swapchain(*entry, static_cast<uint32_t>(w), static_cast<uint32_t>(h));
 
@@ -800,9 +845,18 @@ struct RootlessCompositor::Impl {
                 SetWindowTextW(entry.hwnd, utf8_to_wide(title).c_str());
             }
             entry.visible = desc.visible != 0;
+            entry.bounds = desc.bounds;
+            if (entry.desktop) {
+                // The user owns the desktop window's size and place; a new guest screen size
+                // only changes how input maps (bounds) and the picture (next frame).
+                layout(entry);
+                if (entry.visible && (!IsWindowVisible(entry.hwnd) || (desc.focused && IsIconic(entry.hwnd))))
+                    ShowWindow(entry.hwnd, IsIconic(entry.hwnd) ? SW_RESTORE : SW_SHOW);
+                if (entry.visible && desc.focused) SetForegroundWindow(entry.hwnd);   // asked for it again
+                return;
+            }
             RECT cur{};
             GetWindowRect(entry.hwnd, &cur);
-            entry.bounds = desc.bounds;
             const auto display = display_rect(entry);
             bool same = cur.left == display.left && cur.top == display.top &&
                         cur.right == display.right && cur.bottom == display.bottom;
