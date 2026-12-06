@@ -7,6 +7,7 @@
 //   wsmlaunch.exe <bundle-id>          open an installed Mac app
 //   wsmlaunch.exe --install <file>     install a .dmg/.pkg/.zip/.app (Explorer double-click)
 //   wsmlaunch.exe --background         start WSM's service at sign-in (warms the runtime)
+//   wsmlaunch.exe --desktop            open the whole macOS desktop in one window
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
@@ -181,6 +182,19 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (std::wstring(argv[1]) == L"--background") {
         WSADATA w{}; WSAStartup(MAKEWORD(2, 2), &w);
         ensure_service();
+        return 0;
+    }
+    if (std::wstring(argv[1]) == L"--desktop") {
+        WSADATA w{}; WSAStartup(MAKEWORD(2, 2), &w);
+        if (!ensure_service()) { error_box(L"The macOS runtime couldn't start. Open WSM to see what's wrong."); return 1; }
+        AllowSetForegroundWindow(ASFW_ANY);
+        std::string r = post("/api/desktop", "on");
+        if (r.empty()) { error_box(L"The macOS runtime didn't respond. Open WSM to see what's wrong."); return 1; }
+        if (r.find("\"ok\":false") != std::string::npos) {
+            std::string e = json_field(r, "error");
+            error_box(e.empty() ? L"The macOS desktop couldn't be opened." : widen(e));
+            return 1;
+        }
         return 0;
     }
     if (std::wstring(argv[1]) == L"--install" || std::wstring(argv[1]) == L"open") {

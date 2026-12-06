@@ -31,7 +31,16 @@ add_executable(wsm_runtime_storage_tests wsm_runtime_storage_tests.cpp)
 target_link_libraries(wsm_runtime_storage_tests PRIVATE wsm-appman)
 add_test(NAME wsm_runtime_storage_tests COMMAND wsm_runtime_storage_tests)
 
+# Header-only and portable: launch commands, failure messages, desktop-mode guest settings.
+add_executable(wsm_app_launch_tests wsm_app_launch_tests.cpp)
+target_include_directories(wsm_app_launch_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
+
 find_program(WSM_TEST_BASH NAMES bash PATHS "${PROJECT_SOURCE_DIR}/toolchains/msys64/usr/bin" NO_DEFAULT_PATH)
+if(WSM_TEST_BASH)
+    add_test(NAME wsm_app_launch_tests COMMAND wsm_app_launch_tests "${WSM_TEST_BASH}")
+else()
+    add_test(NAME wsm_app_launch_tests COMMAND wsm_app_launch_tests)
+endif()
 if(WSM_TEST_BASH)
     add_executable(wsm_recovery_script_tests wsm_recovery_script_tests.cpp)
     target_link_libraries(wsm_recovery_script_tests PRIVATE wsm-appman)

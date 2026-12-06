@@ -6,7 +6,9 @@
 #   wsm-install.sh <file> <icon-dir>
 #
 # Output (stdout), one line per installed app:
-#   APP <bundle id>\t<name>\t<version>\t<app path>\t<icon png>
+#   APP <bundle id>\t<name>\t<version>\t<app path>\t<icon png>\t<arch>
+# <arch> is x86_64, arm64, universal or unknown (from the main executable). WSM's macOS runs on
+# an x86-64 processor, so an arm64-only app can't start there.
 # Progress/errors go to stderr as "STAGE <text>" / "ERROR <text>".
 setopt NULL_GLOB
 f="$1"; icons="${2:-$HOME/Library/Caches/WSM/icons}"
@@ -110,6 +112,15 @@ for a in ${(u)installed}; do
     [[ -z "$name" ]] && name="${a:t:r}"
     ver=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$plist" 2>/dev/null)
     [[ -z "$id" ]] && continue
+    exe=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$plist" 2>/dev/null)
+    desc=""
+    [[ -n "$exe" && -f "$a/Contents/MacOS/$exe" ]] && desc=$(/usr/bin/file -b "$a/Contents/MacOS/$exe" 2>/dev/null)
+    case "$desc" in
+        *x86_64*arm64*|*arm64*x86_64*) arch=universal ;;
+        *x86_64*) arch=x86_64 ;;
+        *arm64*) arch=arm64 ;;
+        *) arch=unknown ;;
+    esac
     png="$icons/$id.png"
     # Prefer an app's own .icns: sips does not need a fully started graphical session.
     iconfile=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$plist" 2>/dev/null)
@@ -140,5 +151,5 @@ JXA
     kill "$icon_watchdog" 2>/dev/null || true
     wait "$icon_watchdog" 2>/dev/null || true
     fi
-    printf 'APP %s\t%s\t%s\t%s\t%s\n' "$id" "$name" "$ver" "$a" "$png"
+    printf 'APP %s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$name" "$ver" "$a" "$png" "$arch"
 done

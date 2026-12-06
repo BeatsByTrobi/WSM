@@ -21,6 +21,7 @@
 #include "wsm/usb_passthrough.hpp"
 #include "wsm/runtime_storage.hpp"
 #include "wsm/runtime_idle.hpp"
+#include "wsm/guest_app_path.hpp"
 #include <shobjidl.h>
 
 #include <winsock2.h>
@@ -233,6 +234,7 @@ bool export_diagnostics(const std::string& root, std::string& out_path) {
     r << "\n== daemon runtime log (tail) ==\n" << tail(fs::path(root) / "logs" / "wsm-default-qemu.log", 32 * 1024);
     r << "\n== serial (tail) ==\n" << tail(fs::path(root) / "logs" / "wsm-default-serial.log", 16 * 1024);
     r << "\n== apps.json ==\n" << tail(fs::path(root) / "runtime" / "config" / "apps.json", 32 * 1024);
+    r << "\n== window stream and app launches (tail) ==\n" << tail(fs::path(root) / "logs" / "window-stream.log", 32 * 1024);
     char stamp[32]; SYSTEMTIME st; GetLocalTime(&st);
     snprintf(stamp, sizeof(stamp), "%04d%02d%02d-%02d%02d%02d-%03d", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
     std::vector<fs::path> locations;
@@ -914,6 +916,18 @@ int main() {
             wchar_t executable[32768]{}; GetModuleFileNameW(nullptr, executable, 32768);
             const auto manager = std::filesystem::path(executable).parent_path() / "WsmManager.exe";
             ShellExecuteW(nullptr, L"open", manager.c_str(), nullptr, manager.parent_path().c_str(), SW_SHOWNORMAL);
+        } else if (tray_action == static_cast<int>(wsm::runtime::TrayAction::Desktop)) {
+            if (std::filesystem::exists(wsm_root + "\\runtime\\config\\runtime-ready.json")) {
+                const bool on = !streamer.desktop_mode();
+                if (on) {
+                    ++foreground_requests;
+                    std::string start_err;
+                    const bool was_running = runtime.status().state == wsm::runtime::RtState::Running;
+                    runtime.ensure_running(start_err);
+                    if (!was_running || !streamer.watching()) streamer.kick();
+                }
+                streamer.set_desktop_mode(on);
+            }
         } else if (tray_action == static_cast<int>(wsm::runtime::TrayAction::StopRuntime)) {
             if (!provisioner.busy()) {
                 if (streamer.watching()) streamer.quick("sudo shutdown -h now", nullptr, 5000);
@@ -1356,6 +1370,7 @@ int main() {
         } else if (method == "POST" && path == "/api/apps/launch") {
             ++foreground_requests;
             std::string app_id = extract_http_body(req);
+            while (!app_id.empty() && (app_id.back() == '\r' || app_id.back() == '\n' || app_id.back() == ' ')) app_id.pop_back();
             wsm::runtime::AppBundleInfo info;
             if (!apps.find(app_id, info)) {
                 resp = http_response(404, "Not Found", "{\"ok\":false,\"error\":\"App not found\"}");
@@ -1370,19 +1385,69 @@ int main() {
                 // Reconnect the window watcher only after a resume/boot. Doing it on every launch
                 // dropped and re-created every open window (flicker) and slowed the launch.
                 if (!was_running || !streamer.watching()) streamer.kick();
+                // The bundle's own path inside macOS (the library knows it): opening it directly
+                // works even when LaunchServices can't resolve the bundle identifier.
+                const std::string bundle_path = wsm::runtime::is_guest_app_path(info.bundle_path) ? info.bundle_path : std::string();
                 std::string launch_err;
-                bool sent = streamer.launch_app(info.id, launch_err);
-                if (!sent) {
-                    std::string id = info.id;
-                    std::thread([&streamer, id] {
-                        std::string e;
-                        for (int i = 0; i < 60 && !streamer.launch_app(id, e); ++i) Sleep(3000);
-                    }).detach();
+                bool permanent = false;
+                bool sent = streamer.launch_app(info.id, launch_err, bundle_path, info.name, &permanent);
+                if (!sent && permanent) {
+                    // macOS answered and retrying can't help (e.g. an Apple-silicon-only app): say why
+                    // now, instead of leaving the library on "Opening…".
+                    resp = http_response(200, "OK", "{\"ok\":false,\"error\":\"" + json_escape_str(launch_err) + "\"}");
+                } else {
+                    if (!sent) {
+                        streamer.mark_launch_waiting(info.id);
+                        std::string id = info.id, name = info.name;
+                        std::thread([&streamer, id, bundle_path, name] {
+                            std::string e;
+                            bool fatal = false;
+                            for (int i = 0; i < 60; ++i) {
+                                if (streamer.launch_app(id, e, bundle_path, name, &fatal) || fatal) return;
+                                Sleep(3000);
+                            }
+                            streamer.fail_launch(id, name + " couldn't be opened because macOS didn't respond. "
+                                                 "Try again, or restart macOS from WSM's Settings.");
+                        }).detach();
+                    }
+                    resp = http_response(200, "OK",
+                                         std::string("{\"ok\":true,\"dispatched\":") + (sent ? "true" : "false") +
+                                         ",\"ms\":" + std::to_string(GetTickCount64() - t0) +
+                                         ",\"runtime_state\":\"" + std::string(wsm::runtime::rt_state_name(runtime.status().state)) + "\"}");
                 }
-                resp = http_response(200, "OK",
-                                     std::string("{\"ok\":true,\"dispatched\":") + (sent ? "true" : "false") +
-                                     ",\"ms\":" + std::to_string(GetTickCount64() - t0) +
-                                     ",\"runtime_state\":\"" + std::string(wsm::runtime::rt_state_name(runtime.status().state)) + "\"}");
+            }
+        } else if (method == "GET" && path == "/api/apps/launch/status") {
+            // The library polls this while a tile says "Opening…".
+            std::string id = query.rfind("id=", 0) == 0 ? url_decode(query.substr(3)) : "";
+            resp = http_response(200, "OK", streamer.launch_status_json(id));
+        } else if (method == "GET" && path == "/api/apps/running") {
+            std::ostringstream o; o << "{\"bundles\":[";
+            const auto open = streamer.open_bundles();
+            for (size_t i = 0; i < open.size(); ++i) o << (i ? "," : "") << "\"" << json_escape_str(open[i]) << "\"";
+            o << "],\"desktop\":" << (streamer.desktop_mode() ? "true" : "false") << "}";
+            resp = http_response(200, "OK", o.str());
+        } else if (method == "GET" && path == "/api/desktop") {
+            resp = http_response(200, "OK", std::string("{\"enabled\":") + (streamer.desktop_mode() ? "true" : "false") + "}");
+        } else if (method == "POST" && path == "/api/desktop") {
+            // Body "on", "off" or "toggle": the whole macOS desktop in one window, or one window per app.
+            std::string mode = extract_http_body(req);
+            while (!mode.empty() && (mode.back() == '\r' || mode.back() == '\n' || mode.back() == ' ')) mode.pop_back();
+            if (mode.empty()) mode = "on";
+            if (mode != "on" && mode != "off" && mode != "toggle") {
+                resp = http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"Use on, off or toggle.\"}");
+            } else if (!std::filesystem::exists(wsm_root + "\\runtime\\config\\runtime-ready.json")) {
+                resp = http_response(409, "Conflict", "{\"ok\":false,\"error\":\"Finish setting up macOS first.\"}");
+            } else {
+                const bool on = mode == "toggle" ? !streamer.desktop_mode() : mode == "on";
+                std::string start_err;
+                if (on) {
+                    ++foreground_requests;
+                    const bool was_running = runtime.status().state == wsm::runtime::RtState::Running;
+                    runtime.ensure_running(start_err);
+                    if (!was_running || !streamer.watching()) streamer.kick();
+                }
+                streamer.set_desktop_mode(on);
+                resp = http_response(200, "OK", std::string("{\"ok\":true,\"enabled\":") + (on ? "true" : "false") + "}");
             }
         } else if (method == "POST" && path == "/api/apps/remove") {
             std::string app_id = extract_http_body(req);
