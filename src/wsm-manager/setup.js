@@ -95,6 +95,7 @@ const VIEWS = {
     const reuse = e.reuse_installer;
     const lowSpace = typeof e.free_bytes === "number" && e.free_bytes < (e.disk_needed_bytes || 40e9);
     const whpxUnavailable = e.whpx_ready === false;
+    const DRIVE_KIND = { nvme: "NVMe SSD (fast)", ssd: "SSD (fast)", hdd: "Hard disk (slow)", usb: "USB drive (slow)" };
     pane.innerHTML = `
       <h2>Ready when you are</h2>
       <p class="lede">${reuse
@@ -103,9 +104,11 @@ const VIEWS = {
       <dl class="facts">
         <div class="fact"><dt>Runtime</dt><dd>${e.macos_name || "macOS Tahoe"}</dd></div>
         <div class="fact"><dt>Download</dt><dd>${reuse ? "Nothing" : gb(e.download_bytes || 0)}</dd></div>
-        <div class="fact"><dt>Space needed</dt><dd>About ${gb(e.disk_needed_bytes || 40e9)} on ${e.drive || "F:"}</dd></div>
+        <div class="fact"><dt>Space needed</dt><dd>About ${gb(e.disk_needed_bytes || 40e9)} on ${e.drive || "F:"} during setup, about 20 GB afterwards</dd></div>
         <div class="fact"><dt>Free space</dt><dd>${e.free_bytes ? gb(e.free_bytes) : "—"}</dd></div>
+        ${DRIVE_KIND[e.drive_kind] ? `<div class="fact"><dt>Drive</dt><dd>${DRIVE_KIND[e.drive_kind]}</dd></div>` : ""}
       </dl>
+      <div id="drive-speed"></div>
       <p class="fine" id="storage-path"></p>
       <button class="btn quiet" id="choose-storage" type="button">Choose storage location…</button>
       <p class="lede">Takes about ${e.minutes || 45} minutes. Keep using your PC meanwhile; keep it plugged in and awake.</p>
@@ -113,6 +116,16 @@ const VIEWS = {
         <a href="https://www.apple.com/legal/sla/" target="_blank" rel="noopener">macOS Software License Agreement</a>.
         WSM downloads macOS directly from Apple and never redistributes it.</p>`;
     document.getElementById("storage-path").textContent = `Runtime storage: ${e.storage_path || e.drive || "Default location"}`;
+    if (e.drive_kind === "hdd" || e.drive_kind === "usb") {
+      // macOS installs and runs from many small reads and writes: on a hard disk or USB drive
+      // setup takes about twice as long and apps open far slower afterwards.
+      const box = document.createElement("div"); box.className = "warn";
+      const what = e.drive_kind === "usb" ? "a USB drive" : "a hard disk";
+      box.textContent = `${e.drive || "This drive"} is ${what}. Setup takes about twice as long on it, and Mac apps open noticeably slower afterwards.` +
+        (e.fast_drive ? ` ${e.fast_drive} is ${e.fast_drive_kind === "nvme" ? "an NVMe SSD" : "an SSD"} with ${gb(e.fast_drive_free)} free: choose a folder there with "Choose storage location…" for the fastest setup.`
+                      : " An SSD with enough free space makes setup and macOS much faster.");
+      document.getElementById("drive-speed").appendChild(box);
+    }
     document.getElementById("choose-storage").onclick = async (event) => {
       event.currentTarget.disabled = true;
       const result = await api("/api/setup/storage", { method: "POST" });
@@ -129,6 +142,11 @@ const VIEWS = {
     if (whpxUnavailable) {
       const warning = document.createElement("div"); warning.className = "err";
       warning.textContent = "Windows Hypervisor Platform is not available. Turn it on in Windows Features and restart Windows. If it still does not work, check virtualization in BIOS/UEFI and ensure the Windows hypervisor can start.";
+      pane.appendChild(warning);
+    }
+    if (lowSpace) {
+      const warning = document.createElement("div"); warning.className = "err";
+      warning.textContent = `There isn't enough free space on ${e.drive || "this drive"}: setup needs about ${gb(e.disk_needed_bytes || 40e9)} and ${gb(e.free_bytes || 0)} is free. Free some space or choose another storage location.`;
       pane.appendChild(warning);
     }
     foot(["Install", () => { S.accepted = true; startInstall(); }, true, lowSpace || whpxUnavailable],

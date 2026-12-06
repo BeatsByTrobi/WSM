@@ -131,6 +131,10 @@ WhiteCardRect detect_white_card(const uint8_t* rgb, int width, int height) {
 }
 }
 
+bool setup_assistant_card_visible(const uint8_t* rgb, int width, int height) {
+    return rgb && detect_white_card(rgb, width, height).valid;
+}
+
 SetupAssistantAction recognize_setup_assistant(const uint8_t* rgb, int width, int height) {
     if (!rgb || width < 160 || height < 90) return {};
     constexpr double kMaxError = 1.5;

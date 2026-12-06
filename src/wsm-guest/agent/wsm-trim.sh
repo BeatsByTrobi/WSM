@@ -19,6 +19,35 @@ if [[ "$(defaults read com.apple.dock autohide 2>/dev/null)" != 1 ||
     defaults write com.apple.dock no-bouncing -bool true
     killall Dock 2>/dev/null
 fi
+# MiniBuddy (Setup Assistant -MiniBuddyYes: "what's new", Apple Account, analytics after an
+# update or new system components) would cover the session. Mark the running version as seen on
+# every connect, so updates never bring it back. Never kill it: ending Setup Assistant while it
+# runs in the session logs the user out (seen 2026-12-05: back at the login window).
+SA_V=$(sw_vers -productVersion 2>/dev/null); SA_B=$(sw_vers -buildVersion 2>/dev/null)
+if [[ -n "$SA_V" && -n "$SA_B" && "$(defaults read com.apple.SetupAssistant LastSeenBuddyBuildVersion 2>/dev/null)" != "$SA_B" ]]; then
+    for k in LastSeenCloudProductVersion LastSeenSyncProductVersion LastSeenDiagnosticsProductVersion \
+             LastSeenSiriProductVersion LastSeenAgeRangeSelectionProductVersion DidSeeNewFeaturesProductVersion; do
+        defaults write com.apple.SetupAssistant $k -string "$SA_V"
+    done
+    defaults write com.apple.SetupAssistant LastSeenBuddyBuildVersion -string "$SA_B"
+    defaults write com.apple.SetupAssistant MiniBuddyLaunchReason -int 0
+    defaults write com.apple.SetupAssistant MiniBuddyShouldLaunchToResumeSetup -bool false
+    sudo -n defaults write /Library/Preferences/com.apple.SetupAssistant LastPreLoginTasksPerformedVersion -string "$SA_V" 2>/dev/null
+    sudo -n defaults write /Library/Preferences/com.apple.SetupAssistant LastPreLoginTasksPerformedBuild -string "$SA_B" 2>/dev/null
+fi
+# loginwindow starts MiniBuddy at every login while com.apple.loginwindow MiniBuddyLaunch is set,
+# and only a completed MiniBuddy clears it (seen: MiniBuddyLaunchCount 16). Clear it every connect.
+defaults read com.apple.loginwindow MiniBuddyLaunch >/dev/null 2>&1 && defaults delete com.apple.loginwindow MiniBuddyLaunch
+# "Install macOS updates" on, while checks and downloads stay off: nothing is ever downloaded,
+# so nothing installs. With it off, Tahoe's MiniBuddy ran its "Update Mac Automatically" upsell
+# (MBTargetUserAutoUpdateEnrollmentUpsell) at every login, covering the session.
+if [[ "$(defaults read /Library/Preferences/com.apple.SoftwareUpdate AutomaticallyInstallMacOSUpdates 2>/dev/null)" != 1 ||
+      "$(defaults read /Library/Preferences/com.apple.SoftwareUpdate AutomaticDownload 2>/dev/null)" != 0 ||
+      "$(defaults read /Library/Preferences/com.apple.SoftwareUpdate AutomaticCheckEnabled 2>/dev/null)" != 0 ]]; then
+    sudo -n defaults write /Library/Preferences/com.apple.SoftwareUpdate AutomaticCheckEnabled -bool false
+    sudo -n defaults write /Library/Preferences/com.apple.SoftwareUpdate AutomaticDownload -bool false
+    sudo -n defaults write /Library/Preferences/com.apple.SoftwareUpdate AutomaticallyInstallMacOSUpdates -bool true
+fi
 # The stamp alone isn't proof: launchd writes its override database lazily, so a runtime that
 # was powered off right after trimming kept the stamp but lost the disables (seen: 10 of ~140).
 # Re-apply whenever a sentinel job is no longer disabled.
@@ -112,7 +141,6 @@ sudo defaults write /Library/Preferences/com.apple.SoftwareUpdate AutomaticCheck
 sudo defaults write /Library/Preferences/com.apple.SoftwareUpdate AutomaticDownload -bool false
 sudo defaults write /Library/Preferences/com.apple.SoftwareUpdate CriticalUpdateInstall -bool false
 sudo defaults write /Library/Preferences/com.apple.SoftwareUpdate ConfigDataInstall -bool false
-sudo defaults write /Library/Preferences/com.apple.SoftwareUpdate AutomaticallyInstallMacOSUpdates -bool false
 sudo defaults write /Library/Preferences/com.apple.commerce AutoUpdate -bool false
 sudo defaults write /Library/Preferences/com.apple.TimeMachine DoNotOfferNewDisksForBackup -bool true 2>/dev/null
 # Interface work nobody sees: no animations, no transparency, no sleep of the display.

@@ -74,9 +74,14 @@ for k in DidSeeAccessibility DidSeeActivationLock DidSeeAgeRange DidSeeAnalytics
     defaults write "$SA" "$k" -bool true
 done
 [ -n "$VER" ] && defaults write "$SA" DidSeeNewFeaturesProductVersion -string "$VER"
-defaults write "$SA" LastSeenCloudProductVersion -string 99
-defaults write "$SA" LastSeenSyncProductVersion -string 99
-defaults write "$SA" LastSeenBuddyBuildVersion -string 99Z999
+# The installed version exactly: MiniBuddy (Setup Assistant -MiniBuddyYes) launches when these
+# differ from the running system, and a fake "newer" 99Z999 differs too (it came up later and
+# WSM hid every app window behind its setup guard).
+defaults write "$SA" LastSeenCloudProductVersion -string "${VER:-99}"
+defaults write "$SA" LastSeenSyncProductVersion -string "${VER:-99}"
+defaults write "$SA" LastSeenDiagnosticsProductVersion -string "${VER:-99}"
+defaults write "$SA" LastSeenSiriProductVersion -string "${VER:-99}"
+defaults write "$SA" LastSeenBuddyBuildVersion -string "${BLD:-99Z999}"
 defaults write "$SA" GestureMovieSeen none
 defaults write "$SA" MiniBuddyLaunchReason -int 0
 defaults write "$SA" MiniBuddyLaunchedPostMigration -bool true
@@ -108,6 +113,35 @@ defaults write "$GSA" PostMacBuddyCleanupCompleted -bool true
 [ -n "$VER" ] && defaults write "$GSA" LastPreLoginTasksPerformedVersion -string "$VER"
 [ -n "$BLD" ] && defaults write "$GSA" LastPreLoginTasksPerformedBuild -string "$BLD"
 log "setup assistant skipped (license agreed${VER:+, macOS $VER $BLD})"
+# MDM-style skip keys, as a device-management server would set them, so Setup Assistant has
+# nothing left to show even if it starts once more (it came back on some Tahoe first boots):
+#  - no device-enrollment record: no Remote Management screen and no network wait for one,
+#  - SkipSetupItems for every pane, system-wide and for WSM's user.
+CP="$D/private/var/db/ConfigurationProfiles/Settings"
+mkdir -p "$CP"
+touch "$CP/.cloudConfigProfileInstalled" "$CP/.cloudConfigRecordNotFound"
+rm -f "$CP/.cloudConfigHasActivationRecord" "$CP/.cloudConfigRecordFound"
+SKIP="Accessibility Appearance AppleID AppStore Biometric Diagnostics DisplayTone FileVault iCloudDiagnostics \
+iCloudStorage Intelligence Keyboard Location Lockdown OSShowcase Payment Privacy Region Restore \
+ScreenSaver ScreenTime Siri SoftwareUpdate TermsOfAddress TOS TouchIDSetup UnlockWithWatch Wallpaper \
+Welcome AdditionalPrivacySettings Safety TapToSetup EnableLockdownMode Registration"
+MP="$D/Library/Managed Preferences"
+for plist in "$MP/com.apple.SetupAssistant.managed.plist" "$MP/$U/com.apple.SetupAssistant.managed.plist"; do
+    mkdir -p "$(dirname "$plist")"
+    rm -f "$plist"
+    defaults write "$plist" SkipSetupItems -array $SKIP
+    defaults write "$plist" SkipCloudSetup -bool true
+    defaults write "$plist" SkipiCloudStorageSetup -bool true
+    defaults write "$plist" SkipPrivacySetup -bool true
+    defaults write "$plist" SkipSiriSetup -bool true
+    defaults write "$plist" SkipTrueTone -bool true
+    defaults write "$plist" SkipScreenTime -bool true
+    defaults write "$plist" SkipTouchIDSetup -bool true
+    defaults write "$plist" SkipFirstLoginOptimization -bool true
+    chmod 644 "$plist"
+done
+touch "$H/.skipbuddy"
+log "setup assistant skip keys written"
 
 # 3. Automatic login (kcpassword holds the password, obfuscated as macOS expects).
 cp "$P/kcpassword" "$D/private/etc/kcpassword" 2>/dev/null || cp "$P/kcpassword" "$D/private/var/db/kcpassword"
@@ -142,6 +176,10 @@ for svc in com.apple.backupd-helper com.apple.backupd com.apple.metadata.mds.spi
 done
 defaults write "$D/Library/Preferences/com.apple.SoftwareUpdate" AutomaticCheckEnabled -bool false
 defaults write "$D/Library/Preferences/com.apple.SoftwareUpdate" AutomaticDownload -bool false
+# "Install macOS updates" on, while checks and downloads stay off: nothing is ever downloaded,
+# so nothing installs. With it off, Tahoe's MiniBuddy ran its "Update Mac Automatically" upsell
+# (MBTargetUserAutoUpdateEnrollmentUpsell) at every login, covering the session.
+defaults write "$D/Library/Preferences/com.apple.SoftwareUpdate" AutomaticallyInstallMacOSUpdates -bool true
 defaults write "$D/Library/Preferences/com.apple.TimeMachine" AutoBackup -bool false
 defaults write "$D/Library/Preferences/com.apple.TimeMachine" DoNotOfferNewDisksForBackup -bool true
 defaults write "$H/Library/Preferences/com.apple.screensaver" idleTime -int 0

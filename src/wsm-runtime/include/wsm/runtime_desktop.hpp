@@ -37,6 +37,10 @@ inline const char* desktop_probe_command() {
            "pgrep -x Dock >/dev/null || launchctl kickstart gui/$(id -u)/com.apple.Dock.agent 2>/dev/null; "
            "pgrep -x Finder >/dev/null || launchctl kickstart gui/$(id -u)/com.apple.Finder 2>/dev/null; "
            "if pgrep -x Dock >/dev/null && pgrep -x Finder >/dev/null; then echo READY; else echo BOOTING; fi; "
+           // The login window with no session (automatic login only happens at boot: after a
+           // logout the runtime sat at "Your password is required to log in" for good).
+           "elif [ \"$(stat -f %Su /dev/console)\" = root ] && L=$(pgrep -x loginwindow | tail -n 1) && [ -n \"$L\" ]; then "
+           "printf 'LOGIN '; ps -p \"$L\" -o etime=; "
            "else echo BOOTING; fi";
 }
 inline std::string gui_open_command(const std::string& app) {

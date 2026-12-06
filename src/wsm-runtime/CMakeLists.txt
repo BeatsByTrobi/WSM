@@ -9,6 +9,7 @@ add_library(wsm-appman STATIC
     src/runtime_storage.cpp
     src/app_installer.cpp
     src/webdav_server.cpp
+    src/updater.cpp
 )
 target_include_directories(wsm-appman PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
@@ -22,6 +23,8 @@ target_link_libraries(wsm-appman PUBLIC
     shell32
     advapi32
     psapi
+    winhttp
+    bcrypt
 )
 
 add_executable(wsm src/wsm_cli.cpp)
@@ -43,12 +46,13 @@ target_link_libraries(wsmd PRIVATE
 
 add_executable(WsmManager WIN32 src/wsm_manager_launcher.cpp src/runtime_password.cpp)
 target_include_directories(WsmManager PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+set(WSM_WEBVIEW2_DIR "${PROJECT_SOURCE_DIR}/third_party/webview2" CACHE PATH "Extracted Microsoft.Web.WebView2 SDK")
 target_include_directories(WsmManager PRIVATE
-    "F:/WSM/third_party/webview2/build/native/include"
+    "${WSM_WEBVIEW2_DIR}/build/native/include"
 )
 target_link_libraries(WsmManager PRIVATE
     wsm-core
-    "F:/WSM/third_party/webview2/build/native/x64/WebView2LoaderStatic.lib"
+    "${WSM_WEBVIEW2_DIR}/build/native/x64/WebView2LoaderStatic.lib"
     dwmapi
     ole32
     ws2_32

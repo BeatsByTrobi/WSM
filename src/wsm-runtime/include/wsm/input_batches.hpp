@@ -39,7 +39,14 @@ struct InputCadence {
                 "insert", "delete", "home", "end", "pgup", "pgdn", "left", "right", "up", "down", "kp_divide"};
             return extended.count(key) ? 20 : 10;
         }
-        return events.find("\"down\"") != std::string::npos ? 10 : 0;
+        // Wheel notches are merged into one HID report per batch (see synchronized_input_batches):
+        // a short gap keeps QEMU's report queue from overflowing during a fast scroll.
+        if (events.find("\"wheel-") != std::string::npos && events.find("\"left\"") == std::string::npos &&
+            events.find("\"right\"") == std::string::npos && events.find("\"middle\"") == std::string::npos) return 4;
+        // Buttons go through the USB tablet, which macOS polls every 1 ms (high-speed endpoint,
+        // bInterval 4): 3 ms keeps a press and its release in separate reports. (The keyboard
+        // is polled every 8 ms and QEMU passes one key change per poll, hence 10 ms above.)
+        return events.find("\"down\"") != std::string::npos ? 3 : 0;
     }
     int64_t wait_ms(const std::string& events, int64_t now) const {
         if (!interval(events)) return 0;
@@ -53,13 +60,42 @@ struct InputCadence {
     }
 };
 // QEMU synchronizes HID state once per input-send-event command. A press and
-// release in one command can collapse to no click. Coalesce only pointer moves.
+// release in one command can collapse to no click. Coalesce pointer moves, and wheel notches
+// ('W' events): QEMU adds every wheel press of one command to the same report's wheel delta,
+// so a fast scroll arrives as a few large reports instead of one 10 ms-paced report per notch
+// (scrolling lagged hundreds of milliseconds behind the mouse wheel).
 inline std::vector<std::string> synchronized_input_batches(const std::deque<std::string>& events) {
     std::vector<std::string> batches;
     std::string movement;
+    int wheel_batch = -1, wheel_notches = 0;
+    bool wheel_up = false;
+    constexpr int kMaxNotchesPerReport = 12;
     for (const auto& event : events) {
         if (event.empty()) continue;
         if (event[0] == 'M') { movement = event.substr(1); continue; }
+        if (event[0] == 'W') {
+            const bool up = event.find("wheel-up") != std::string::npos;
+            int notches = 0;
+            for (size_t at = event.find("\"down\":true"); at != std::string::npos; at = event.find("\"down\":true", at + 1)) ++notches;
+            if (wheel_batch >= 0 && wheel_batch + 1 == static_cast<int>(batches.size()) && up == wheel_up &&
+                wheel_notches + notches <= kMaxNotchesPerReport) {
+                std::string& merged = batches[static_cast<size_t>(wheel_batch)];
+                if (!movement.empty()) { merged += ','; merged += movement; movement.clear(); }
+                merged += ',';
+                merged += event.substr(1);
+                wheel_notches += notches;
+                continue;
+            }
+            std::string batch = std::move(movement); movement.clear();
+            if (!batch.empty()) batch += ',';
+            batch += event.substr(1);
+            batches.push_back(std::move(batch));
+            wheel_batch = static_cast<int>(batches.size()) - 1;
+            wheel_notches = notches;
+            wheel_up = up;
+            continue;
+        }
+        wheel_batch = -1;
         std::string batch = std::move(movement); movement.clear();
         if (!batch.empty()) batch += ',';
         batch += event[0] == 'E' ? event.substr(1) : event;

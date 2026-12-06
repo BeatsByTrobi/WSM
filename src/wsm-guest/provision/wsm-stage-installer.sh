@@ -33,7 +33,38 @@ if [ -n "$app" ]; then
         waited=$((waited+5))
     done
 fi
-if [ ! -e "$marker" ] && complete; then echo 'Verified existing installer; reusing it'; exit 0; fi
+if [ ! -e "$marker" ] && complete; then echo "$app" > /tmp/wsm-installer-app; echo 'Verified existing installer; reusing it'; exit 0; fi
+# No-copy staging: the Install app goes on the installer disk itself and its SharedSupport.dmg
+# is a hard link to the package (Apple's own postinstall links on one device; PackageKit runs it
+# from a sandbox copy, so it copies instead and fails within seconds on the nearly full disk).
+# The disk is attached snapshot=on: nothing reaches the image file. Any doubt: normal copy.
+fast_stage() {
+    src=${package%/*}
+    [ -z "${WSM_STAGE_COPY:-}" ] && [ -n "$src" ] && [ "$src" != "$target" ] || return 1
+    free=$(df -k "$src" | awk 'NR==2 {print $4}')
+    [ -n "$free" ] && [ "$free" -lt 1048576 ] || return 1
+    fa="$src/Applications"
+    fl="${src}Applications"
+    if [ -e "$fl" ] && [ ! -L "$fl" ]; then return 1; fi
+    rm -rf "$fa" && mkdir -p "$fa" && ln -sfn "$fa" "$fl" || return 1
+    CM_BUILD=CM_BUILD installer -pkg "$package" -target "$src" >/dev/null 2>&1 || true
+    rm -f "$fl"
+    fapp=
+    for a in "$fa"/Install\ macOS*.app; do
+        if [ -x "$a/Contents/Resources/startosinstall" ]; then fapp=$a; fi
+    done
+    fs="$fapp/Contents/SharedSupport"
+    if [ -n "$fapp" ] && mkdir -p "$fs" && rm -f "$fs/SharedSupport.dmg" && ln "$package" "$fs/SharedSupport.dmg" &&
+        [ "$(stat -f %i "$package")" = "$(stat -f %i "$fs/SharedSupport.dmg")" ]; then
+        chmod -R 755 "$fapp"
+        echo "$fapp" > /tmp/wsm-installer-app
+        return 0
+    fi
+    rm -rf "$fa"
+    return 1
+}
+if fast_stage; then echo 'Installer app staged on the installer disk; nothing copied'; exit 0; fi
+rm -f /tmp/wsm-installer-app
 mkdir -p "$target/Applications"
 touch "$marker"
 link="${target}Applications"
@@ -87,4 +118,5 @@ chmod -R 755 "$app"
 complete || { echo 'Staged installer verification failed' >&2; exit 1; }
 rm -f "$marker"
 rm -f "$local_package"
+echo "$app" > /tmp/wsm-installer-app
 echo 'Installer app and full SharedSupport image verified'
